@@ -1030,6 +1030,24 @@ export default function Etiquetas() {
   );
 }
 
+/* Logo da Artefapi impresso em todas as etiquetas.
+   Arquivo: public/logo-artefapi.svg (vetor, imprime nítido em qualquer tamanho).
+   Pra tirar o logo das etiquetas, mude MOSTRAR_LOGO para false. */
+const MOSTRAR_LOGO = true;
+
+function LogoEtiqueta({ height }) {
+  if (!MOSTRAR_LOGO) return null;
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src="/logo-artefapi.svg"
+      alt="Artefapi"
+      style={{ height, width: 'auto', WebkitPrintColorAdjust: 'exact', printColorAdjust: 'exact' }}
+      className="block shrink-0"
+    />
+  );
+}
+
 /* Quanto menos campos a etiqueta tiver, maior a fonte — pra preencher bem
    o espaço de 14x6cm em vez de deixar tudo grudado e pequeno no topo. */
 function fieldTextSizeClass(count) {
@@ -1075,12 +1093,14 @@ function PrintEtiquetas({ queue, onClose }) {
                 style={{ width: '14cm', height: '6cm' }}
                 className="border-2 border-slate-800 rounded-md p-3 flex flex-col justify-between break-inside-avoid print:break-inside-avoid"
               >
-                <div className={`flex-1 overflow-hidden ${qrField ? 'flex flex-row items-center gap-3' : 'flex flex-col'} ${
-                  qrField ? '' : campos.length > 1 ? 'justify-evenly' : 'justify-center'
-                }`}>
-                  <div className={`${qrField ? 'flex-1 min-w-0 flex flex-col' : 'contents'} ${
-                    qrField ? (campos.length > 1 ? 'justify-evenly h-full' : 'justify-center h-full') : ''
-                  }`}>
+                <div className="flex-1 overflow-hidden flex flex-row items-center gap-3">
+                  <div className={`flex-1 min-w-0 flex flex-col h-full ${campos.length > 1 ? 'justify-evenly' : 'justify-center'}`}>
+                    {/* Etiqueta com QR: o logo fica no topo da coluna de texto (o QR ocupa a direita) */}
+                    {qrField && MOSTRAR_LOGO && (
+                      <div className="flex justify-start">
+                        <LogoEtiqueta height={campos.length > 4 ? '0.9cm' : '1.3cm'} />
+                      </div>
+                    )}
                     {campos.length > 0 ? campos.map(f => (f.key === 'codigo' && !qrField) ? (
                       <div key={f.key} className="flex justify-start">
                         <Barcode value={f.value} height={campos.length > 4 ? 30 : 42} />
@@ -1100,6 +1120,13 @@ function PrintEtiquetas({ queue, onClose }) {
                       <p className="text-xs text-slate-300">—</p>
                     )}
                   </div>
+
+                  {/* Etiqueta comum: logo no canto superior direito */}
+                  {!qrField && MOSTRAR_LOGO && (
+                    <div className="shrink-0 self-start">
+                      <LogoEtiqueta height="1.9cm" />
+                    </div>
+                  )}
 
                   {qrField && (
                     <div className="shrink-0 flex flex-col items-center">
