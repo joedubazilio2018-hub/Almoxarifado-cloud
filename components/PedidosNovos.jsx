@@ -39,6 +39,17 @@ async function dbAll(path) {
   return out;
 }
 
+// Transforma o erro bruto do Supabase em uma frase legível (código + mensagem + dica)
+export function erroLegivel(err) {
+  const raw = String(err?.message || err || '');
+  try {
+    const j = JSON.parse(raw);
+    return [j.code, j.message, j.details, j.hint].filter(Boolean).join(' — ');
+  } catch {
+    return raw.slice(0, 300);
+  }
+}
+
 const chunk = (arr, n) => {
   const out = [];
   for (let i = 0; i < arr.length; i += n) out.push(arr.slice(i, i + n));
@@ -110,11 +121,16 @@ export function parseDate(v) {
   if (m) {
     let [, d, mo, y] = m; d = +d; mo = +mo; y = +y;
     if (y < 100) y += 2000;
-    if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+    const t = new Date(Date.UTC(y, mo - 1, d));
+    if (t.getUTCFullYear() !== y || t.getUTCMonth() !== mo - 1 || t.getUTCDate() !== d) return null;
     return `${y}-${pad2(mo)}-${pad2(d)}`;
   }
   m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+  if (m) {
+    const t = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+    if (t.getUTCFullYear() !== +m[1] || t.getUTCMonth() !== +m[2] - 1 || t.getUTCDate() !== +m[3]) return null;
+    return `${m[1]}-${m[2]}-${m[3]}`;
+  }
   return null;
 }
 
@@ -438,7 +454,7 @@ function EditarPedido({ p, onCancelar, onSalvo, onErro }) {
       onSalvo(patch);
     } catch (err) {
       console.error('Erro ao editar pedido:', err);
-      onErro('Erro ao salvar a edição. Confira os dados e tente de novo.');
+      onErro(`Erro ao salvar a edição: ${erroLegivel(err)}`);
     } finally {
       setSaving(false);
     }
@@ -543,7 +559,7 @@ export default function PedidosNovos() {
       if (t.includes('PGRST205') || t.includes('Could not find the table') || t.includes('does not exist')) {
         setMsg({ text: 'As tabelas de Pedidos Novos ainda não existem no Supabase. Rode o arquivo pedidos_novos.sql no SQL Editor.', type: 'error' });
       } else {
-        setMsg({ text: 'Erro ao carregar os pedidos. Tente sincronizar novamente.', type: 'error' });
+        setMsg({ text: `Erro ao carregar os pedidos: ${erroLegivel(err)}`, type: 'error' });
       }
     } finally {
       setLoading(false);
@@ -666,7 +682,7 @@ export default function PedidosNovos() {
       setMsg({ text: `Importação concluída: ${novos.length} pedido(s) novo(s) adicionado(s) e ${alterados.length} atualizado(s).`, type: 'success' });
     } catch (err) {
       console.error('Erro ao gravar pedidos:', err);
-      setMsg({ text: 'Erro ao gravar. Alguns pedidos podem já ter sido salvos — importe a planilha de novo para conferir (o sistema não duplica).', type: 'error' });
+      setMsg({ text: `Erro ao gravar: ${erroLegivel(err)}. Alguns pedidos podem já ter sido salvos — importe a planilha de novo para conferir (o sistema não duplica).`, type: 'error' });
       await load();
     } finally {
       setSaving(false);
