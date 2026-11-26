@@ -43,6 +43,17 @@ function norm(s) {
     .toLowerCase().trim();
 }
 
+/* ── Itens que ficaram em branco na planilha = "não conferidos na semana" ──
+   Guardamos os ids no aparelho (localStorage) pra o aviso sobreviver a recarregar
+   a página ou a aplicar a contagem dos outros itens. Vale só pela semana
+   (segunda a domingo): na semana seguinte o aviso some sozinho. */
+const LS_PENDENTES = 'contagem-pendentes';
+function chaveSemana(d = new Date()) {
+  const x = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); // volta até a segunda-feira
+  return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`;
+}
+
 function rowToInbound(r)  { return { id: r.id, itemId: r.item_id, qty: r.qty, date: r.date, sc: r.sc }; }
 function rowToOutbound(r) { return { id: r.id, itemId: r.item_id, qty: r.qty, date: r.date, notes: r.notes }; }
 
@@ -56,7 +67,27 @@ export default function ContagemSemanal() {
   const [msg, setMsg] = useState(null); // { text, type }
   const [searchQuery, setSearchQuery] = useState('');
   const [fisico, setFisico] = useState({}); // { itemId: 'valor digitado' }
+  const [pendentes, setPendentes] = useState([]);      // ids que ficaram em branco na última importação
+  const [soPendentes, setSoPendentes] = useState(false); // filtro: mostrar só os que faltam contar
   const fileInputRef = useRef(null);
+
+  const salvarPendentes = useCallback((ids) => {
+    setPendentes(ids);
+    try {
+      if (ids.length) localStorage.setItem(LS_PENDENTES, JSON.stringify({ semana: chaveSemana(), ids }));
+      else localStorage.removeItem(LS_PENDENTES);
+    } catch { /* sem localStorage: o aviso só dura enquanto a página estiver aberta */ }
+  }, []);
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(LS_PENDENTES);
+      if (!raw) return;
+      const o = JSON.parse(raw);
+      if (o?.semana === chaveSemana() && Array.isArray(o.ids)) setPendentes(o.ids);
+      else localStorage.removeItem(LS_PENDENTES); // era de outra semana
+    } catch { /* ignora */ }
+  }, []);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -86,6 +117,8 @@ export default function ContagemSemanal() {
   }, [inboundLog, outboundLog]);
 
   /* ── Linhas com saldo calculado ── */
+  const pendentesSet = useMemo(() => new Set(pendentes), [pendentes]);
+
   const rows = useMemo(() => {
     return items.map(item => {
       const sistema = getQty(item.id);
@@ -93,12 +126,18 @@ export default function ContagemSemanal() {
       const contado = valorDigitado !== undefined && valorDigitado !== '';
       const fisicoNum = contado ? Number(valorDigitado) : null;
       const saldo = contado && !Number.isNaN(fisicoNum) ? fisicoNum - sistema : null;
-      return { ...item, sistema, valorDigitado: valorDigitado ?? '', contado, saldo };
+      // Pendente = ficou em branco na planilha e ainda não foi digitado agora
+      const pendente = pendentesSet.has(item.id) && !contado;
+      return { ...item, sistema, valorDigitado: valorDigitado ?? '', contado, saldo, pendente };
     });
-  }, [items, fisico, getQty]);
+  }, [items, fisico, getQty, pendentesSet]);
+
+  const totalPendentes = rows.filter(r => r.pendente).length;
+  const filtrarPendentes = soPendentes && totalPendentes > 0;
 
   const filteredRows = rows.filter(r =>
-    r.name.toLowerCase().includes(searchQuery.toLowerCase()) || r.id.includes(searchQuery)
+    (r.name.toLowerCase().includes(searchQuery.toLowerCase()) || r.id.includes(searchQuery)) &&
+    (!filtrarPendentes || r.pendente)
   );
 
   const resumo = useMemo(() => {
@@ -155,13 +194,24 @@ export default function ContagemSemanal() {
 
       setFisico(prev => ({ ...prev, ...novosFisico }));
 
+      // Tudo que ficou sem valor (em branco na planilha, ou ausente dela) vira "falta recontagem".
+      // 0 conta como contado; só vazio é pendente.
+      const fisicoFinal = { ...fisico, ...novosFisico };
+      const semContagem = items
+        .filter(i => fisicoFinal[i.id] === undefined || fisicoFinal[i.id] === '')
+        .map(i => i.id);
+      if (preenchidos > 0) salvarPendentes(semContagem);
+
       if (preenchidos === 0) {
         setMsg({ text: 'Nenhuma linha da planilha pôde ser lida (confira os códigos e a coluna de qtd física).', type: 'error' });
       } else {
         const extra = naoEncontrados.length
           ? ` ${naoEncontrados.length} código(s) da planilha não existem no sistema (${naoEncontrados.slice(0, 5).join(', ')}${naoEncontrados.length > 5 ? '...' : ''}).`
           : '';
-        setMsg({ text: `${preenchidos} item(ns) preenchidos a partir da planilha.${extra}`, type: extra ? 'warning' : 'success' });
+        const aviso = semContagem.length
+          ? ` ${semContagem.length} item(ns) ficaram em branco e foram sinalizados como "falta recontagem".`
+          : '';
+        setMsg({ text: `${preenchidos} item(ns) preenchidos a partir da planilha.${aviso}${extra}`, type: (extra || aviso) ? 'warning' : 'success' });
       }
     } catch (err) {
       console.error('Erro ao importar planilha:', err);
@@ -198,6 +248,8 @@ export default function ContagemSemanal() {
   const handleLimpar = () => {
     if (!confirm('Limpar todos os valores de contagem digitados/importados?')) return;
     setFisico({});
+    salvarPendentes([]);
+    setSoPendentes(false);
     setMsg(null);
   };
 
@@ -228,6 +280,9 @@ export default function ContagemSemanal() {
 
       setInboundLog(prev => [...prev, ...inboundRows.map(rowToInbound)]);
       setOutboundLog(prev => [...prev, ...outboundRows.map(rowToOutbound)]);
+      // Quem foi contado agora sai dos pendentes; os que continuam em branco seguem sinalizados.
+      const contadosIds = new Set(rows.filter(r => r.contado).map(r => r.id));
+      salvarPendentes(pendentes.filter(id => !contadosIds.has(id)));
       setFisico({});
       setMsg({ text: `Contagem aplicada! ${inboundRows.length} entrada(s) e ${outboundRows.length} saída(s) lançadas.`, type: 'success' });
     } catch (err) {
@@ -282,6 +337,14 @@ export default function ContagemSemanal() {
           <span className="text-emerald-700">↑ {resumo.entradas.length} entrada(s)</span>
           <span className="text-rose-700">↓ {resumo.saidas.length} saída(s)</span>
           <span className="text-slate-400">= {resumo.semAlteracao} sem alteração</span>
+          {totalPendentes > 0 && (
+            <button type="button" onClick={() => setSoPendentes(v => !v)}
+              className={`px-2.5 py-1 rounded-lg border transition ${
+                filtrarPendentes ? 'bg-amber-500 border-amber-500 text-white' : 'bg-amber-50 border-amber-300 text-amber-700 hover:bg-amber-100'
+              }`}>
+              ⚠️ {totalPendentes} falta(m) recontar {filtrarPendentes ? '· ver todos' : '· ver só eles'}
+            </button>
+          )}
           <div className="flex-1" />
           <button onClick={handleAplicar} disabled={saving || loading || (resumo.entradas.length === 0 && resumo.saidas.length === 0)}
             className="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600 text-white hover:bg-emerald-700 transition disabled:opacity-40 disabled:cursor-not-allowed">
@@ -311,9 +374,16 @@ export default function ContagemSemanal() {
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {filteredRows.map(r => (
-                  <tr key={r.id} className={r.contado ? (r.saldo === 0 ? 'bg-slate-50/50' : 'bg-blue-50/40') : ''}>
+                  <tr key={r.id} className={r.pendente ? 'bg-amber-50' : r.contado ? (r.saldo === 0 ? 'bg-slate-50/50' : 'bg-blue-50/40') : ''}>
                     <td className="px-4 py-2 font-mono text-xs text-slate-500">{r.id}</td>
-                    <td className="px-4 py-2 text-slate-700">{r.name}</td>
+                    <td className="px-4 py-2 text-slate-700">
+                      {r.name}
+                      {r.pendente && (
+                        <span className="ml-2 inline-block px-2 py-0.5 rounded-full bg-amber-100 border border-amber-300 text-amber-700 text-[11px] font-bold whitespace-nowrap">
+                          ⚠️ Falta recontagem
+                        </span>
+                      )}
+                    </td>
                     <td className="px-4 py-2 text-center text-slate-600">{r.sistema} <span className="text-slate-400">{r.unit}</span></td>
                     <td className="px-4 py-2">
                       <input type="number" value={r.valorDigitado}
