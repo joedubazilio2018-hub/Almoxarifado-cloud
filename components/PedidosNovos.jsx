@@ -240,8 +240,10 @@ export function agruparPlanilha(matriz) {
     const qtde_total = round(g.itens.reduce((s, i) => s + i.qtde, 0), 3);
     const valor_total = round(g.itens.reduce((s, i) => s + i.valor, 0), 2);
     const peso_total = round(g.itens.reduce((s, i) => s + i.peso, 0), 3);
-    const sig = g.itens.map(i => `${i.codigo}|${i.descricao}|${i.qtde}|${i.valor}|${i.peso}`).sort().join(';');
-    return { ...g, qtde_total, valor_total, peso_total, linhas: g.itens.length, assinatura: hashStr(sig) };
+    // assinatura nova ignora o valor (só código, descrição, qtde e peso); a antiga fica só para compatibilidade
+    const sig = g.itens.map(i => `${i.codigo}|${i.descricao}|${i.qtde}|${i.peso}`).sort().join(';');
+    const sigLegado = g.itens.map(i => `${i.codigo}|${i.descricao}|${i.qtde}|${i.valor}|${i.peso}`).sort().join(';');
+    return { ...g, qtde_total, valor_total, peso_total, linhas: g.itens.length, assinatura: hashStr(sig), assinaturaLegado: hashStr(sigLegado) };
   });
 
   return { grupos, semNumero, temClassificacao: cols.classif >= 0, temObs: cols.obs >= 0 };
@@ -251,7 +253,6 @@ export function agruparPlanilha(matriz) {
 export function compararPedido(g, ex) {
   const changes = [];
   const patch = {};
-  const money = (a, b) => Math.abs(Number(a || 0) - Number(b || 0)) > 0.005;
 
   if (g.cliente && g.cliente.trim() !== (ex.cliente || '').trim()) {
     changes.push({ campo: 'Cliente', de: ex.cliente || '—', para: g.cliente }); patch.cliente = g.cliente;
@@ -262,13 +263,15 @@ export function compararPedido(g, ex) {
   if (g.data_entrega && g.data_entrega !== ex.data_entrega) {
     changes.push({ campo: 'Entrega', de: fmtDate(ex.data_entrega), para: fmtDate(g.data_entrega) }); patch.data_entrega = g.data_entrega;
   }
-  if (g.assinatura !== ex.assinatura) {
-    changes.push({ campo: 'Itens', de: `${ex.linhas ?? '?'} linha(s), ${fmtMoney(ex.valor_total)}`, para: `${g.linhas} linha(s), ${fmtMoney(g.valor_total)}` });
+  const itensMudaram = ex.assinatura !== g.assinatura && ex.assinatura !== g.assinaturaLegado;
+  if (itensMudaram) {
+    changes.push({
+      campo: 'Itens',
+      de: `${ex.linhas ?? '?'} item(ns), qtde ${fmtNum(ex.qtde_total)}`,
+      para: `${g.linhas} item(ns), qtde ${fmtNum(g.qtde_total)}`,
+    });
     patch.assinatura = g.assinatura; patch.linhas = g.linhas;
     patch.qtde_total = g.qtde_total; patch.valor_total = g.valor_total; patch.peso_total = g.peso_total;
-  } else if (money(g.valor_total, ex.valor_total)) {
-    changes.push({ campo: 'Valor', de: fmtMoney(ex.valor_total), para: fmtMoney(g.valor_total) });
-    patch.valor_total = g.valor_total;
   }
   if (g.classificacao && g.classificacao !== ex.classificacao) {
     changes.push({ campo: 'Classificação', de: CLASSES[ex.classificacao]?.label || '—', para: CLASSES[g.classificacao].label });
@@ -277,7 +280,7 @@ export function compararPedido(g, ex) {
   if (g.observacao !== null && g.observacao !== (ex.observacao || '')) {
     changes.push({ campo: 'Observação', de: ex.observacao || '—', para: g.observacao }); patch.observacao = g.observacao;
   }
-  return { changes, patch, itensMudaram: g.assinatura !== ex.assinatura };
+  return { changes, patch, itensMudaram };
 }
 
 /* ─────────────────────────────────────────────
@@ -299,6 +302,21 @@ function fmtMoney(n) {
 function fmtNum(n) {
   return Number(n || 0).toLocaleString('pt-BR', { maximumFractionDigits: 2 });
 }
+// Lista de itens: quantidade em destaque + descrição completa
+function ListaItens({ itens }) {
+  if (!itens || !itens.length) return <span className="text-slate-300">sem itens</span>;
+  return (
+    <ul className="space-y-1.5">
+      {itens.map((i, idx) => (
+        <li key={i.id ?? idx} className="flex gap-2 leading-snug">
+          <span className="shrink-0 min-w-[2.75rem] text-right font-bold text-slate-900">{fmtNum(i.qtde)}×</span>
+          <span className="text-slate-700">{i.descricao}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 const todayISO = () => new Date().toISOString().split('T')[0];
 
 function diasPara(iso) {
@@ -324,59 +342,6 @@ const msgStyles = {
   warning: 'bg-amber-50 text-amber-700 border-amber-200',
   success: 'bg-emerald-50 text-emerald-700 border-emerald-200',
 };
-
-/* ─────────────────────────────────────────────
-   DETALHE DO PEDIDO (itens + observação)
-───────────────────────────────────────────── */
-function Detalhe({ p, onSalvarObs }) {
-  const [itens, setItens] = useState(null);
-  const [obs, setObs] = useState(p.observacao || '');
-
-  useEffect(() => {
-    let cancelado = false;
-    pedidosApi.getItens(p.nr_pedido)
-      .then(r => { if (!cancelado) setItens(r); })
-      .catch(() => { if (!cancelado) setItens([]); });
-    return () => { cancelado = true; };
-  }, [p.nr_pedido, p.assinatura]);
-
-  return (
-    <div className="bg-slate-50 border-t border-slate-200 px-4 py-4 space-y-4">
-      <div className="overflow-x-auto">
-        <table className="w-full text-xs">
-          <thead>
-            <tr className="text-left text-slate-400">
-              <th className="py-1 pr-3 font-semibold">Código</th>
-              <th className="py-1 pr-3 font-semibold">Descrição</th>
-              <th className="py-1 pr-3 font-semibold text-right">Qtde</th>
-              <th className="py-1 pr-3 font-semibold text-right">Peso líq.</th>
-              <th className="py-1 font-semibold text-right">Valor</th>
-            </tr>
-          </thead>
-          <tbody>
-            {itens === null && <tr><td colSpan={5} className="py-3 text-slate-400">Carregando itens...</td></tr>}
-            {itens && itens.map(i => (
-              <tr key={i.id} className="border-t border-slate-200 text-slate-700">
-                <td className="py-1.5 pr-3 font-semibold">{i.codigo || '—'}</td>
-                <td className="py-1.5 pr-3">{i.descricao}</td>
-                <td className="py-1.5 pr-3 text-right">{fmtNum(i.qtde)}</td>
-                <td className="py-1.5 pr-3 text-right">{fmtNum(i.peso)}</td>
-                <td className="py-1.5 text-right">{fmtMoney(i.valor)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      <div>
-        <label className="block text-[10px] font-bold uppercase tracking-widest text-slate-400 mb-1.5">Observação</label>
-        <textarea rows={2} value={obs} onChange={e => setObs(e.target.value)}
-          onBlur={() => { if (obs !== (p.observacao || '')) onSalvarObs(p.nr_pedido, obs); }}
-          placeholder="Ex.: precisa de cesta com dimensão especial..."
-          className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg text-sm text-slate-800 placeholder-slate-300 focus:outline-none focus:ring-2 focus:ring-orange-400 resize-none" />
-      </div>
-    </div>
-  );
-}
 
 /* ─────────────────────────────────────────────
    EDITAR PEDIDO (cabeçalho + itens)
@@ -429,7 +394,7 @@ function EditarPedido({ p, onCancelar, onSalvo, onErro }) {
         valor: parseNum(i.valor),
         peso: parseNum(i.peso),
       }));
-    const sig = limpos.map(i => `${i.codigo}|${i.descricao}|${i.qtde}|${i.valor}|${i.peso}`).sort().join(';');
+    const sig = limpos.map(i => `${i.codigo}|${i.descricao}|${i.qtde}|${i.peso}`).sort().join(';');
     const assinatura = hashStr(sig);
     const patch = {
       cliente: form.cliente.trim() || null,
@@ -497,15 +462,14 @@ function EditarPedido({ p, onCancelar, onSalvo, onErro }) {
         {itens === null && !erroItens && <p className="text-sm text-slate-400">Carregando itens...</p>}
         {itens && (
           <div className="space-y-2">
-            <div className="hidden md:grid grid-cols-[70px_1fr_80px_110px_90px_36px] gap-2 text-[10px] font-bold uppercase tracking-widest text-slate-400 px-1">
-              <span>Código</span><span>Descrição</span><span>Qtde</span><span>Valor (R$)</span><span>Peso líq.</span><span></span>
+            <div className="hidden md:grid grid-cols-[70px_1fr_90px_100px_36px] gap-2 text-[10px] font-bold uppercase tracking-widest text-slate-400 px-1">
+              <span>Código</span><span>Descrição</span><span>Qtde</span><span>Peso líq.</span><span></span>
             </div>
             {itens.map((it, idx) => (
-              <div key={idx} className="grid grid-cols-2 md:grid-cols-[70px_1fr_80px_110px_90px_36px] gap-2 items-center bg-white border border-slate-200 rounded-lg p-2">
+              <div key={idx} className="grid grid-cols-2 md:grid-cols-[70px_1fr_90px_100px_36px] gap-2 items-center bg-white border border-slate-200 rounded-lg p-2">
                 <input className={inputCls} placeholder="Cód." value={it.codigo} onChange={e => setItem(idx, 'codigo', e.target.value)} />
-                <input className={`${inputCls} col-span-2 md:col-span-1`} placeholder="Descrição" value={it.descricao} onChange={e => setItem(idx, 'descricao', e.target.value)} />
+                <input className={`${inputCls} col-span-2 md:col-span-1`} placeholder="Descrição completa" value={it.descricao} onChange={e => setItem(idx, 'descricao', e.target.value)} />
                 <input className={inputCls} inputMode="decimal" placeholder="Qtde" value={it.qtde} onChange={e => setItem(idx, 'qtde', e.target.value)} />
-                <input className={inputCls} inputMode="decimal" placeholder="Valor" value={it.valor} onChange={e => setItem(idx, 'valor', e.target.value)} />
                 <input className={inputCls} inputMode="decimal" placeholder="Peso" value={it.peso} onChange={e => setItem(idx, 'peso', e.target.value)} />
                 <button type="button" onClick={() => removeItem(idx)} title="Remover item"
                   className="w-9 h-9 flex items-center justify-center rounded-lg border border-slate-200 text-slate-400 hover:text-rose-600 hover:border-rose-300 transition">✕</button>
@@ -546,14 +510,22 @@ export default function PedidosNovos() {
   const [busca, setBusca] = useState('');
   const [ocultarConferidos, setOcultarConferidos] = useState(false);
   const [sel, setSel] = useState(new Set());
-  const [aberto, setAberto] = useState(null);
+  const [itensPorPedido, setItensPorPedido] = useState({});
   const [editando, setEditando] = useState(null);
   const fileRef = useRef(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (silencioso = false) => {
+    if (!silencioso) setLoading(true);
     try {
-      setPedidos(await pedidosApi.getPedidos());
+      const [lista, todosItens] = await Promise.all([pedidosApi.getPedidos(), pedidosApi.getTodosItens()]);
+      const mapa = {};
+      todosItens.forEach(i => {
+        if (!mapa[i.nr_pedido]) mapa[i.nr_pedido] = [];
+        mapa[i.nr_pedido].push(i);
+      });
+      Object.values(mapa).forEach(arr => arr.sort((x, y) => x.posicao - y.posicao));
+      setPedidos(lista);
+      setItensPorPedido(mapa);
     } catch (err) {
       const t = String(err.message || '');
       if (t.includes('PGRST205') || t.includes('Could not find the table') || t.includes('does not exist')) {
@@ -723,12 +695,6 @@ export default function PedidosNovos() {
     catch { setMsg({ text: 'Erro ao salvar.', type: 'error' }); load(); }
   };
 
-  const salvarObs = async (nr, texto) => {
-    patchLocal(nr, { observacao: texto || null });
-    try { await pedidosApi.updatePedido(nr, { observacao: texto || null }); }
-    catch { setMsg({ text: 'Erro ao salvar a observação.', type: 'error' }); }
-  };
-
   const excluir = async (p) => {
     if (!confirm(`Excluir o pedido ${p.nr_pedido} (${p.cliente || 'sem cliente'}) com ${p.linhas || 0} item(ns)?\n\nEssa ação não pode ser desfeita.`)) return;
     try {
@@ -736,7 +702,6 @@ export default function PedidosNovos() {
       setPedidos(prev => prev.filter(x => x.nr_pedido !== p.nr_pedido));
       setSel(prev => { const n = new Set(prev); n.delete(p.nr_pedido); return n; });
       if (editando === p.nr_pedido) setEditando(null);
-      if (aberto === p.nr_pedido) setAberto(null);
       setMsg({ text: `Pedido ${p.nr_pedido} excluído.`, type: 'success' });
     } catch { setMsg({ text: 'Erro ao excluir o pedido.', type: 'error' }); }
   };
@@ -890,24 +855,24 @@ export default function PedidosNovos() {
                   <thead className="bg-slate-50 text-slate-400 text-left">
                     <tr>
                       <th className="p-2 w-8"></th>
-                      <th className="p-2 font-semibold">Pedido</th>
-                      <th className="p-2 font-semibold">Cliente</th>
-                      <th className="p-2 font-semibold">Entrega</th>
-                      <th className="p-2 font-semibold text-right">Itens</th>
-                      <th className="p-2 font-semibold text-right">Peso</th>
-                      <th className="p-2 font-semibold text-right">Valor</th>
+                      <th className="p-2 font-semibold">Pedido / Cliente</th>
+                      <th className="p-2 font-semibold">Datas</th>
+                      <th className="p-2 font-semibold min-w-[280px]">Itens (qtde × descrição)</th>
                     </tr>
                   </thead>
                   <tbody>
                     {preview.novos.map(n => (
-                      <tr key={n.nr} className="border-t border-slate-100 text-slate-700">
+                      <tr key={n.nr} className="border-t border-slate-100 text-slate-700 align-top">
                         <td className="p-2"><input type="checkbox" checked={marcados.has(n.nr)} onChange={() => toggleMarcado(n.nr)} /></td>
-                        <td className="p-2 font-bold">{n.nr}</td>
-                        <td className="p-2">{n.cliente || '—'}</td>
-                        <td className="p-2">{fmtDate(n.data_entrega)}</td>
-                        <td className="p-2 text-right">{n.linhas}</td>
-                        <td className="p-2 text-right">{fmtNum(n.peso_total)}</td>
-                        <td className="p-2 text-right">{fmtMoney(n.valor_total)}</td>
+                        <td className="p-2">
+                          <div className="font-bold text-slate-900">{n.nr}</div>
+                          <div className="text-slate-600">{n.cliente || '—'}</div>
+                        </td>
+                        <td className="p-2 whitespace-nowrap">
+                          <div className="text-slate-500">Pedido: <span className="font-semibold text-slate-700">{fmtDate(n.data_pedido)}</span></div>
+                          <div className="text-slate-500">Entrega: <span className="font-bold text-slate-900">{fmtDate(n.data_entrega)}</span></div>
+                        </td>
+                        <td className="p-2"><ListaItens itens={n.itens} /></td>
                       </tr>
                     ))}
                   </tbody>
@@ -934,6 +899,12 @@ export default function PedidosNovos() {
                           <span className="text-amber-700 font-semibold">{c.para}</span>
                         </div>
                       ))}
+                      {a.itensMudaram && (
+                        <div className="pt-1">
+                          <div className="font-semibold mb-1">Itens na planilha:</div>
+                          <ListaItens itens={a.g.itens} />
+                        </div>
+                      )}
                     </div>
                   </label>
                 ))}
@@ -998,12 +969,9 @@ export default function PedidosNovos() {
               <thead className="bg-slate-50 text-slate-400 text-left">
                 <tr>
                   <th className="p-3 w-8"><input type="checkbox" checked={todosSel} onChange={toggleTodos} /></th>
-                  <th className="p-3 font-semibold">Pedido</th>
-                  <th className="p-3 font-semibold">Cliente</th>
-                  <th className="p-3 font-semibold">Entrega</th>
-                  <th className="p-3 font-semibold text-right">Itens</th>
-                  <th className="p-3 font-semibold text-right">Peso</th>
-                  <th className="p-3 font-semibold text-right">Valor</th>
+                  <th className="p-3 font-semibold">Pedido / Cliente</th>
+                  <th className="p-3 font-semibold">Datas</th>
+                  <th className="p-3 font-semibold min-w-[320px]">Itens (qtde × descrição)</th>
                   <th className="p-3 font-semibold">Classificação</th>
                   <th className="p-3 font-semibold text-center">Conferido</th>
                   <th className="p-3"></th>
@@ -1014,24 +982,28 @@ export default function PedidosNovos() {
                   const dias = diasPara(p.data_entrega);
                   const prazo = dias === null ? null
                     : dias < 0 ? { t: `atrasado ${-dias}d`, c: 'bg-rose-50 text-rose-700 border-rose-200' }
-                    : dias <= 7 ? { t: dias === 0 ? 'hoje' : `em ${dias}d`, c: 'bg-amber-50 text-amber-700 border-amber-200' }
+                    : dias <= 7 ? { t: dias === 0 ? 'entrega hoje' : `entrega em ${dias}d`, c: 'bg-amber-50 text-amber-700 border-amber-200' }
                     : null;
                   return (
                     <React.Fragment key={p.nr_pedido}>
-                      <tr className={`border-t border-slate-100 text-slate-700 ${p.conferido ? 'opacity-60' : ''}`}>
+                      <tr className={`border-t border-slate-100 text-slate-700 align-top ${p.conferido ? 'opacity-60' : ''}`}>
                         <td className="p-3"><input type="checkbox" checked={sel.has(p.nr_pedido)} onChange={() => toggleSel(p.nr_pedido)} /></td>
-                        <td className="p-3 font-bold whitespace-nowrap">{p.nr_pedido}</td>
-                        <td className="p-3 min-w-[180px]">
-                          {p.cliente || '—'}
-                          {p.observacao && <span title={p.observacao} className="ml-1.5">📝</span>}
+                        <td className="p-3 min-w-[170px]">
+                          <div className="font-bold text-sm text-slate-900">{p.nr_pedido}</div>
+                          <div className="text-slate-600">{p.cliente || '—'}</div>
+                          {p.observacao && (
+                            <div className="mt-1.5 inline-block text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded px-1.5 py-0.5">📝 {p.observacao}</div>
+                          )}
                         </td>
                         <td className="p-3 whitespace-nowrap">
-                          {fmtDate(p.data_entrega)}
-                          {prazo && <span className={`ml-2 px-1.5 py-0.5 rounded-full border text-[10px] font-bold ${prazo.c}`}>{prazo.t}</span>}
+                          <div className="text-slate-500">Pedido: <span className="font-semibold text-slate-700">{fmtDate(p.data_pedido)}</span></div>
+                          <div className="mt-1 text-slate-500">Entrega: <span className="font-bold text-slate-900">{fmtDate(p.data_entrega)}</span></div>
+                          {prazo && <span className={`mt-1.5 inline-block px-1.5 py-0.5 rounded-full border text-[10px] font-bold ${prazo.c}`}>{prazo.t}</span>}
                         </td>
-                        <td className="p-3 text-right">{p.linhas}</td>
-                        <td className="p-3 text-right whitespace-nowrap">{fmtNum(p.peso_total)}</td>
-                        <td className="p-3 text-right whitespace-nowrap">{fmtMoney(p.valor_total)}</td>
+                        <td className="p-3">
+                          <ListaItens itens={itensPorPedido[p.nr_pedido]} />
+                          <div className="mt-1.5 text-[11px] text-slate-400">{p.linhas} item(ns) · peso total {fmtNum(p.peso_total)}</div>
+                        </td>
                         <td className="p-3 whitespace-nowrap">
                           <div className="inline-flex rounded-lg border border-slate-200 overflow-hidden">
                             <button onClick={() => classificar(p.nr_pedido, 'padrao')}
@@ -1046,12 +1018,8 @@ export default function PedidosNovos() {
                         </td>
                         <td className="p-3 text-center"><input type="checkbox" checked={!!p.conferido} onChange={() => toggleConferido(p)} /></td>
                         <td className="p-3 whitespace-nowrap text-right">
-                          <div className="inline-flex items-center gap-1.5">
-                            <button onClick={() => setAberto(aberto === p.nr_pedido ? null : p.nr_pedido)}
-                              className="px-2 py-1.5 rounded-lg text-slate-400 hover:text-slate-800 hover:bg-slate-100 transition" title="Ver itens e observação">
-                              {aberto === p.nr_pedido ? '▲' : '▼'}
-                            </button>
-                            <button onClick={() => { setAberto(null); setEditando(editando === p.nr_pedido ? null : p.nr_pedido); }}
+                          <div className="inline-flex flex-col gap-1.5">
+                            <button onClick={() => setEditando(editando === p.nr_pedido ? null : p.nr_pedido)}
                               className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100 transition">
                               ✏️ Editar
                             </button>
@@ -1063,7 +1031,7 @@ export default function PedidosNovos() {
                         </td>
                       </tr>
                       {editando === p.nr_pedido && (
-                        <tr><td colSpan={10} className="p-0">
+                        <tr><td colSpan={7} className="p-0">
                           <EditarPedido p={p}
                             onCancelar={() => setEditando(null)}
                             onErro={(t) => setMsg({ text: t, type: 'error' })}
@@ -1071,11 +1039,9 @@ export default function PedidosNovos() {
                               patchLocal(p.nr_pedido, patch);
                               setEditando(null);
                               setMsg({ text: `Pedido ${p.nr_pedido} atualizado.`, type: 'success' });
+                              load(true);
                             }} />
                         </td></tr>
-                      )}
-                      {aberto === p.nr_pedido && editando !== p.nr_pedido && (
-                        <tr><td colSpan={10} className="p-0"><Detalhe p={p} onSalvarObs={salvarObs} /></td></tr>
                       )}
                     </React.Fragment>
                   );
