@@ -72,6 +72,11 @@ const pedidosApi = {
       });
     }
   },
+  deleteItensPorId: async (ids) => {
+    for (const c of chunk(ids, 100)) {
+      await db(`pedidos_novos_itens?id=in.(${c.join(',')})`, { method: 'DELETE', prefer: 'return=minimal' });
+    }
+  },
   deleteItens: (nr) => db(`pedidos_novos_itens?nr_pedido=eq.${enc(nr)}`, { method: 'DELETE', prefer: 'return=minimal' }),
   deletePedido: (nr) => db(`pedidos_novos?nr_pedido=eq.${enc(nr)}`, { method: 'DELETE', prefer: 'return=minimal' }),
 };
@@ -358,6 +363,159 @@ function Detalhe({ p, onSalvarObs }) {
 }
 
 /* ─────────────────────────────────────────────
+   EDITAR PEDIDO (cabeçalho + itens)
+───────────────────────────────────────────── */
+const inputCls = 'w-full px-2.5 py-2 bg-white border border-slate-200 rounded-lg text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-orange-400';
+const labelCls = 'block text-[10px] font-bold uppercase tracking-widest text-slate-400 mb-1.5';
+
+function EditarPedido({ p, onCancelar, onSalvo, onErro }) {
+  const [form, setForm] = useState({
+    cliente: p.cliente || '',
+    data_pedido: p.data_pedido || '',
+    data_entrega: p.data_entrega || '',
+    classificacao: p.classificacao || 'a_classificar',
+    observacao: p.observacao || '',
+  });
+  const [itens, setItens] = useState(null);
+  const [idsAntigos, setIdsAntigos] = useState([]);
+  const [erroItens, setErroItens] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    let cancelado = false;
+    pedidosApi.getItens(p.nr_pedido)
+      .then(r => {
+        if (cancelado) return;
+        setIdsAntigos(r.map(i => i.id));
+        setItens(r.map(i => ({
+          codigo: i.codigo || '', descricao: i.descricao || '',
+          qtde: String(i.qtde ?? 0), valor: String(i.valor ?? 0), peso: String(i.peso ?? 0),
+        })));
+      })
+      .catch(() => { if (!cancelado) setErroItens(true); });
+    return () => { cancelado = true; };
+  }, [p.nr_pedido]);
+
+  const setCampo = (k, v) => setForm(prev => ({ ...prev, [k]: v }));
+  const setItem = (idx, k, v) => setItens(prev => prev.map((it, i) => i === idx ? { ...it, [k]: v } : it));
+  const addItem = () => setItens(prev => [...prev, { codigo: '', descricao: '', qtde: '1', valor: '0', peso: '0' }]);
+  const removeItem = (idx) => setItens(prev => prev.filter((_, i) => i !== idx));
+
+  const salvar = async () => {
+    if (itens === null) return;
+    const limpos = itens
+      .filter(i => i.descricao.trim() || i.codigo.trim())
+      .map((i, idx) => ({
+        posicao: idx,
+        codigo: i.codigo.trim() || (i.descricao.match(/^\s*(\d+)\s*[-–—]/) || [])[1] || '',
+        descricao: i.descricao.trim(),
+        qtde: parseNum(i.qtde),
+        valor: parseNum(i.valor),
+        peso: parseNum(i.peso),
+      }));
+    const sig = limpos.map(i => `${i.codigo}|${i.descricao}|${i.qtde}|${i.valor}|${i.peso}`).sort().join(';');
+    const assinatura = hashStr(sig);
+    const patch = {
+      cliente: form.cliente.trim() || null,
+      data_pedido: form.data_pedido || null,
+      data_entrega: form.data_entrega || null,
+      classificacao: form.classificacao,
+      observacao: form.observacao.trim() || null,
+      qtde_total: round(limpos.reduce((s, i) => s + i.qtde, 0), 3),
+      valor_total: round(limpos.reduce((s, i) => s + i.valor, 0), 2),
+      peso_total: round(limpos.reduce((s, i) => s + i.peso, 0), 3),
+      linhas: limpos.length,
+      assinatura,
+    };
+    setSaving(true);
+    try {
+      await pedidosApi.updatePedido(p.nr_pedido, patch);
+      if (assinatura !== p.assinatura) {
+        // insere os itens novos primeiro e só depois apaga os antigos (nunca fica sem itens se der erro)
+        if (limpos.length) await pedidosApi.insertItens(limpos.map(i => ({ nr_pedido: p.nr_pedido, ...i })));
+        if (idsAntigos.length) await pedidosApi.deleteItensPorId(idsAntigos);
+      }
+      onSalvo(patch);
+    } catch (err) {
+      console.error('Erro ao editar pedido:', err);
+      onErro('Erro ao salvar a edição. Confira os dados e tente de novo.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="bg-orange-50/40 border-t border-orange-200 px-4 py-4 space-y-4">
+      <div className="text-xs font-bold text-orange-700">Editando o pedido {p.nr_pedido}</div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="sm:col-span-2">
+          <label className={labelCls}>Cliente</label>
+          <input className={inputCls} value={form.cliente} onChange={e => setCampo('cliente', e.target.value)} />
+        </div>
+        <div>
+          <label className={labelCls}>Data do pedido</label>
+          <input type="date" className={inputCls} value={form.data_pedido} onChange={e => setCampo('data_pedido', e.target.value)} />
+        </div>
+        <div>
+          <label className={labelCls}>Data de entrega</label>
+          <input type="date" className={inputCls} value={form.data_entrega} onChange={e => setCampo('data_entrega', e.target.value)} />
+        </div>
+        <div>
+          <label className={labelCls}>Classificação</label>
+          <select className={inputCls} value={form.classificacao} onChange={e => setCampo('classificacao', e.target.value)}>
+            <option value="a_classificar">A classificar</option>
+            <option value="padrao">Padrão</option>
+            <option value="diferente">Diferente</option>
+          </select>
+        </div>
+        <div className="sm:col-span-2 lg:col-span-3">
+          <label className={labelCls}>Observação</label>
+          <input className={inputCls} value={form.observacao} onChange={e => setCampo('observacao', e.target.value)} placeholder="Opcional" />
+        </div>
+      </div>
+
+      <div>
+        <label className={labelCls}>Itens do pedido</label>
+        {erroItens && <p className="text-sm text-rose-600 font-semibold">Não consegui carregar os itens. Feche e tente de novo.</p>}
+        {itens === null && !erroItens && <p className="text-sm text-slate-400">Carregando itens...</p>}
+        {itens && (
+          <div className="space-y-2">
+            <div className="hidden md:grid grid-cols-[70px_1fr_80px_110px_90px_36px] gap-2 text-[10px] font-bold uppercase tracking-widest text-slate-400 px-1">
+              <span>Código</span><span>Descrição</span><span>Qtde</span><span>Valor (R$)</span><span>Peso líq.</span><span></span>
+            </div>
+            {itens.map((it, idx) => (
+              <div key={idx} className="grid grid-cols-2 md:grid-cols-[70px_1fr_80px_110px_90px_36px] gap-2 items-center bg-white border border-slate-200 rounded-lg p-2">
+                <input className={inputCls} placeholder="Cód." value={it.codigo} onChange={e => setItem(idx, 'codigo', e.target.value)} />
+                <input className={`${inputCls} col-span-2 md:col-span-1`} placeholder="Descrição" value={it.descricao} onChange={e => setItem(idx, 'descricao', e.target.value)} />
+                <input className={inputCls} inputMode="decimal" placeholder="Qtde" value={it.qtde} onChange={e => setItem(idx, 'qtde', e.target.value)} />
+                <input className={inputCls} inputMode="decimal" placeholder="Valor" value={it.valor} onChange={e => setItem(idx, 'valor', e.target.value)} />
+                <input className={inputCls} inputMode="decimal" placeholder="Peso" value={it.peso} onChange={e => setItem(idx, 'peso', e.target.value)} />
+                <button type="button" onClick={() => removeItem(idx)} title="Remover item"
+                  className="w-9 h-9 flex items-center justify-center rounded-lg border border-slate-200 text-slate-400 hover:text-rose-600 hover:border-rose-300 transition">✕</button>
+              </div>
+            ))}
+            <button type="button" onClick={addItem}
+              className="w-full py-2 rounded-lg border border-dashed border-slate-300 text-slate-400 hover:border-orange-400 hover:text-orange-600 hover:bg-orange-50 transition text-xs font-semibold">
+              + Adicionar item
+            </button>
+          </div>
+        )}
+      </div>
+
+      <div className="flex flex-wrap justify-end gap-2">
+        <button onClick={onCancelar} disabled={saving}
+          className="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 transition">Cancelar</button>
+        <button onClick={salvar} disabled={saving || itens === null}
+          className="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600 text-white hover:bg-emerald-700 transition disabled:opacity-40 disabled:cursor-not-allowed">
+          {saving ? 'Salvando...' : '💾 Salvar alterações'}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/* ─────────────────────────────────────────────
    COMPONENTE PRINCIPAL
 ───────────────────────────────────────────── */
 export default function PedidosNovos() {
@@ -373,6 +531,7 @@ export default function PedidosNovos() {
   const [ocultarConferidos, setOcultarConferidos] = useState(false);
   const [sel, setSel] = useState(new Set());
   const [aberto, setAberto] = useState(null);
+  const [editando, setEditando] = useState(null);
   const fileRef = useRef(null);
 
   const load = useCallback(async () => {
@@ -555,11 +714,14 @@ export default function PedidosNovos() {
   };
 
   const excluir = async (p) => {
-    if (!confirm(`Excluir o pedido ${p.nr_pedido} (${p.cliente || 'sem cliente'}) e seus itens?`)) return;
+    if (!confirm(`Excluir o pedido ${p.nr_pedido} (${p.cliente || 'sem cliente'}) com ${p.linhas || 0} item(ns)?\n\nEssa ação não pode ser desfeita.`)) return;
     try {
       await pedidosApi.deletePedido(p.nr_pedido);
       setPedidos(prev => prev.filter(x => x.nr_pedido !== p.nr_pedido));
       setSel(prev => { const n = new Set(prev); n.delete(p.nr_pedido); return n; });
+      if (editando === p.nr_pedido) setEditando(null);
+      if (aberto === p.nr_pedido) setAberto(null);
+      setMsg({ text: `Pedido ${p.nr_pedido} excluído.`, type: 'success' });
     } catch { setMsg({ text: 'Erro ao excluir o pedido.', type: 'error' }); }
   };
 
@@ -828,7 +990,7 @@ export default function PedidosNovos() {
                   <th className="p-3 font-semibold text-right">Valor</th>
                   <th className="p-3 font-semibold">Classificação</th>
                   <th className="p-3 font-semibold text-center">Conferido</th>
-                  <th className="p-3 w-16"></th>
+                  <th className="p-3"></th>
                 </tr>
               </thead>
               <tbody>
@@ -868,14 +1030,35 @@ export default function PedidosNovos() {
                         </td>
                         <td className="p-3 text-center"><input type="checkbox" checked={!!p.conferido} onChange={() => toggleConferido(p)} /></td>
                         <td className="p-3 whitespace-nowrap text-right">
-                          <button onClick={() => setAberto(aberto === p.nr_pedido ? null : p.nr_pedido)}
-                            className="text-slate-400 hover:text-slate-800 px-1.5" title="Ver itens e observação">
-                            {aberto === p.nr_pedido ? '▲' : '▼'}
-                          </button>
-                          <button onClick={() => excluir(p)} className="text-slate-300 hover:text-rose-600 px-1.5" title="Excluir">✕</button>
+                          <div className="inline-flex items-center gap-1.5">
+                            <button onClick={() => setAberto(aberto === p.nr_pedido ? null : p.nr_pedido)}
+                              className="px-2 py-1.5 rounded-lg text-slate-400 hover:text-slate-800 hover:bg-slate-100 transition" title="Ver itens e observação">
+                              {aberto === p.nr_pedido ? '▲' : '▼'}
+                            </button>
+                            <button onClick={() => { setAberto(null); setEditando(editando === p.nr_pedido ? null : p.nr_pedido); }}
+                              className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100 transition">
+                              ✏️ Editar
+                            </button>
+                            <button onClick={() => excluir(p)}
+                              className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100 transition">
+                              🗑️ Excluir
+                            </button>
+                          </div>
                         </td>
                       </tr>
-                      {aberto === p.nr_pedido && (
+                      {editando === p.nr_pedido && (
+                        <tr><td colSpan={10} className="p-0">
+                          <EditarPedido p={p}
+                            onCancelar={() => setEditando(null)}
+                            onErro={(t) => setMsg({ text: t, type: 'error' })}
+                            onSalvo={(patch) => {
+                              patchLocal(p.nr_pedido, patch);
+                              setEditando(null);
+                              setMsg({ text: `Pedido ${p.nr_pedido} atualizado.`, type: 'success' });
+                            }} />
+                        </td></tr>
+                      )}
+                      {aberto === p.nr_pedido && editando !== p.nr_pedido && (
                         <tr><td colSpan={10} className="p-0"><Detalhe p={p} onSalvarObs={salvarObs} /></td></tr>
                       )}
                     </React.Fragment>
