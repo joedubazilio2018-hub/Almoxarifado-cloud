@@ -4,6 +4,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import Reformas from '../components/Reformas';
 import Etiquetas from '../components/Etiquetas';
 import ContagemSemanal from '../components/ContagemSemanal';
+import PedidosNovos from '../components/PedidosNovos';
 import BarcodeScanner from '../components/BarcodeScanner';
 
 /* ─────────────────────────────────────────────
@@ -1042,6 +1043,7 @@ export default function InventoryApp() {
     { id: 'stock',    icon: '📦', label: 'Estoque',                                      activeColor: 'bg-blue-600'    },
     { id: 'kanban',   icon: '⚠️', label: `Kanban (${criticalItems.length})`,             activeColor: 'bg-amber-600'   },
     { id: 'sc',       icon: '🛒', label: `SC Compra (${Object.keys(scMap).length})`,     activeColor: 'bg-purple-600'  },
+    { id: 'pedidos', icon: '🧾', label: 'Pedidos Novos', activeColor: 'bg-orange-600' },
     { id: 'reformas', icon: '🛠️', label: 'Reformas', activeColor: 'bg-indigo-600' },
     { id: 'etiquetas', icon: '🏷️', label: 'Etiquetas', activeColor: 'bg-teal-600' },
     { id: 'contagem', icon: '🔢', label: 'Contagem Semanal', activeColor: 'bg-cyan-700' },
@@ -1862,6 +1864,9 @@ export default function InventoryApp() {
                   )}
                 </div>
               )}
+
+              {/* ── PEDIDOS NOVOS (carrinhos) ── */}
+              {activeTab === 'pedidos' && <PedidosNovos />}
 
               {/* ── REFORMAS ── */}
               {activeTab === 'reformas' && <Reformas />}
