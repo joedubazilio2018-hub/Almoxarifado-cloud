@@ -90,6 +90,14 @@ const pedidosApi = {
   },
   deleteItens: (nr) => db(`pedidos_novos_itens?nr_pedido=eq.${enc(nr)}`, { method: 'DELETE', prefer: 'return=minimal' }),
   deletePedido: (nr) => db(`pedidos_novos?nr_pedido=eq.${enc(nr)}`, { method: 'DELETE', prefer: 'return=minimal' }),
+  // Exclusão em lote: apaga os itens e depois os pedidos (funciona com ou sem "on delete cascade")
+  deletePedidosMany: async (nrs) => {
+    for (const c of chunk(nrs, 100)) {
+      const filtro = `nr_pedido=in.(${enc(quoteIn(c))})`;
+      await db(`pedidos_novos_itens?${filtro}`, { method: 'DELETE', prefer: 'return=minimal' });
+      await db(`pedidos_novos?${filtro}`, { method: 'DELETE', prefer: 'return=minimal' });
+    }
+  },
 };
 
 /* ─────────────────────────────────────────────
@@ -595,8 +603,16 @@ export default function PedidosNovos() {
         else iguais++;
       });
 
-      setPreview({ novos, alterados, iguais, semNumero: res.semNumero, arquivo: file.name });
-      setMarcados(new Set(novos.map(n => n.nr))); // novos já vêm marcados; alterados você escolhe
+      // A planilha é a fonte mais atualizada: o que está no sistema e NÃO está mais nela já foi feito.
+      const nrsPlanilha = new Set(res.grupos.map(g => String(g.nr).trim()));
+      const removidos = atuais.filter(p => !nrsPlanilha.has(String(p.nr_pedido).trim()));
+      // Trava de segurança: se sairia mais da metade do sistema, a planilha provavelmente
+      // veio incompleta/filtrada — então os removidos NÃO vêm marcados (precisa marcar de propósito).
+      const perigo = removidos.length > 0 && removidos.length / Math.max(atuais.length, 1) > 0.5;
+
+      setPreview({ novos, alterados, iguais, removidos, perigo, semNumero: res.semNumero, arquivo: file.name });
+      // novos já vêm marcados; alterados você escolhe; removidos vêm marcados (exceto se "perigo")
+      setMarcados(new Set([...novos.map(n => n.nr), ...(perigo ? [] : removidos.map(r => r.nr_pedido))]));
     } catch (err) {
       console.error('Erro ao importar planilha:', err);
       setMsg({ text: 'Erro ao ler a planilha. Verifique se é um arquivo .xlsx, .xls ou .csv válido.', type: 'error' });
@@ -631,10 +647,12 @@ export default function PedidosNovos() {
     if (!preview) return;
     const novos = preview.novos.filter(n => marcados.has(n.nr));
     const alterados = preview.alterados.filter(a => marcados.has(a.g.nr));
-    if (!novos.length && !alterados.length) {
+    const removidos = (preview.removidos || []).filter(p => marcados.has(p.nr_pedido));
+    if (!novos.length && !alterados.length && !removidos.length) {
       setMsg({ text: 'Nada marcado para gravar.', type: 'warning' });
       return;
     }
+    if (removidos.length && !confirm(`Excluir ${removidos.length} pedido(s) que não estão mais na planilha (junto com os itens, classificação e observações deles)?\n\nEssa ação não pode ser desfeita.`)) return;
     setSaving(true);
     try {
       if (novos.length) {
@@ -648,10 +666,12 @@ export default function PedidosNovos() {
           await pedidosApi.insertItens(toItens(a.g));
         }
       }
+      if (removidos.length) await pedidosApi.deletePedidosMany(removidos.map(p => p.nr_pedido));
       setPreview(null);
       setMarcados(new Set());
+      setSel(new Set());
       await load();
-      setMsg({ text: `Importação concluída: ${novos.length} pedido(s) novo(s) adicionado(s) e ${alterados.length} atualizado(s).`, type: 'success' });
+      setMsg({ text: `Importação concluída: ${novos.length} pedido(s) novo(s) adicionado(s), ${alterados.length} atualizado(s) e ${removidos.length} excluído(s) (não estavam mais na planilha).`, type: 'success' });
     } catch (err) {
       console.error('Erro ao gravar pedidos:', err);
       setMsg({ text: `Erro ao gravar: ${erroLegivel(err)}. Alguns pedidos podem já ter sido salvos — importe a planilha de novo para conferir (o sistema não duplica).`, type: 'error' });
@@ -828,6 +848,9 @@ export default function PedidosNovos() {
               <span className="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">{preview.novos.length} novo(s)</span>
               <span className="px-2.5 py-1 rounded-full bg-amber-50 text-amber-700 border border-amber-200">{preview.alterados.length} alterado(s)</span>
               <span className="px-2.5 py-1 rounded-full bg-slate-100 text-slate-600 border border-slate-200">{preview.iguais} já existente(s), iguais</span>
+              {preview.removidos.length > 0 && (
+                <span className="px-2.5 py-1 rounded-full bg-rose-50 text-rose-700 border border-rose-200">{preview.removidos.length} saiu(ram) da planilha</span>
+              )}
               {preview.semNumero > 0 && (
                 <span className="px-2.5 py-1 rounded-full bg-rose-50 text-rose-700 border border-rose-200">{preview.semNumero} linha(s) sem Nr.Pedido ignorada(s)</span>
               )}
@@ -912,7 +935,67 @@ export default function PedidosNovos() {
             </div>
           )}
 
-          {preview.novos.length === 0 && preview.alterados.length === 0 && (
+          {preview.removidos.length > 0 && (
+            <div>
+              <div className="flex items-center justify-between mb-2">
+                <h4 className="text-xs font-bold uppercase tracking-widest text-rose-700">
+                  Não estão mais na planilha — serão excluídos
+                </h4>
+                <button className="text-xs text-slate-500 hover:text-slate-800 underline"
+                  onClick={() => {
+                    const todos = preview.removidos.every(r => marcados.has(r.nr_pedido));
+                    setMarcados(prev => {
+                      const n = new Set(prev);
+                      preview.removidos.forEach(x => todos ? n.delete(x.nr_pedido) : n.add(x.nr_pedido));
+                      return n;
+                    });
+                  }}>
+                  marcar/desmarcar todos
+                </button>
+              </div>
+              {preview.perigo && (
+                <div className="mb-2 px-3 py-2 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-700">
+                  ⚠️ Sairiam {preview.removidos.length} de {pedidos.length} pedidos do sistema. Confira se a planilha está completa
+                  (sem filtro). Por segurança, eles vieram desmarcados.
+                </div>
+              )}
+              <div className="overflow-x-auto border border-rose-200 rounded-xl">
+                <table className="w-full text-xs">
+                  <thead className="bg-rose-50 text-rose-400 text-left">
+                    <tr>
+                      <th className="p-2 w-8"></th>
+                      <th className="p-2 font-semibold">Pedido / Cliente</th>
+                      <th className="p-2 font-semibold">Entrega</th>
+                      <th className="p-2 font-semibold min-w-[280px]">Itens (qtde × descrição)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {preview.removidos.map(r => {
+                      const classificado = r.classificacao && r.classificacao !== 'a_classificar';
+                      return (
+                        <tr key={r.nr_pedido} className="border-t border-slate-100 text-slate-700 align-top">
+                          <td className="p-2"><input type="checkbox" checked={marcados.has(r.nr_pedido)} onChange={() => toggleMarcado(r.nr_pedido)} /></td>
+                          <td className="p-2">
+                            <div className="font-bold text-slate-900">{r.nr_pedido}</div>
+                            <div className="text-slate-600">{r.cliente || '—'}</div>
+                            <div className="flex flex-wrap gap-1 mt-1">
+                              {r.conferido && <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold">conferido</span>}
+                              {classificado && <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-bold">{CLASSES[r.classificacao]?.label}</span>}
+                              {r.observacao && <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 text-[10px] font-bold">tem observação</span>}
+                            </div>
+                          </td>
+                          <td className="p-2 whitespace-nowrap font-semibold text-slate-900">{fmtDate(r.data_entrega)}</td>
+                          <td className="p-2"><ListaItens itens={itensPorPedido[r.nr_pedido]} /></td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {preview.novos.length === 0 && preview.alterados.length === 0 && preview.removidos.length === 0 && (
             <p className="text-sm text-slate-500">Tudo o que está na planilha já existe no sistema, sem alterações.</p>
           )}
 
