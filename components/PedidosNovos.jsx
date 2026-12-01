@@ -563,6 +563,12 @@ export default function PedidosNovos() {
     });
   }, [pedidos, filtro, busca, ocultarConferidos, catsPorPedido]);
 
+  // Itens que aparecem na tela: com filtro ativo, só os da categoria escolhida
+  const itensVisiveis = useCallback((nr) => {
+    const arr = itensPorPedido[nr] || [];
+    return filtro === 'todos' ? arr : arr.filter(i => categoriaDoItem(i) === filtro);
+  }, [itensPorPedido, filtro]);
+
   /* ── Importar planilha ── */
   const handleFileImport = async (e) => {
     const file = e.target.files?.[0];
@@ -736,7 +742,10 @@ export default function PedidosNovos() {
       });
       const linhas = [COLUNAS_PLANILHA];
       filtrados.forEach(p => {
-        const itens = (porPedido.get(p.nr_pedido) || []).sort((a, b) => a.posicao - b.posicao);
+        // com filtro ativo, exporta só os itens da categoria escolhida
+        const itens = (porPedido.get(p.nr_pedido) || [])
+          .filter(i => filtro === 'todos' || categoriaDoItem(i) === filtro)
+          .sort((a, b) => a.posicao - b.posicao);
         const base = [p.nr_pedido, fmtDateFull(p.data_entrega), fmtDateFull(p.data_pedido), p.cliente || ''];
         if (!itens.length) {
           linhas.push([...base, '', '', '', '', '', p.observacao || '']);
@@ -748,7 +757,7 @@ export default function PedidosNovos() {
       ws['!cols'] = [12, 20, 14, 32, 50, 8, 12, 10, 16, 36].map(w => ({ wch: w }));
       const wb = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(wb, ws, 'Pedidos');
-      XLSX.writeFile(wb, `pedidos-novos_${todayISO()}.xlsx`);
+      XLSX.writeFile(wb, `pedidos-novos${filtro !== 'todos' ? `_${filtro}` : ''}_${todayISO()}.xlsx`);
     } catch (err) {
       console.error(err);
       setMsg({ text: 'Erro ao exportar os pedidos.', type: 'error' });
@@ -932,23 +941,21 @@ export default function PedidosNovos() {
                     </tr>
                   </thead>
                   <tbody>
-                    {preview.removidos.map(r => {
-                                      return (
-                        <tr key={r.nr_pedido} className="border-t border-slate-100 text-slate-700 align-top">
-                          <td className="p-2"><input type="checkbox" checked={marcados.has(r.nr_pedido)} onChange={() => toggleMarcado(r.nr_pedido)} /></td>
-                          <td className="p-2">
-                            <div className="font-bold text-slate-900">{r.nr_pedido}</div>
-                            <div className="text-slate-600">{r.cliente || '—'}</div>
-                            <div className="flex flex-wrap gap-1 mt-1">
-                              {r.conferido && <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold">conferido</span>}
-                              {r.observacao && <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 text-[10px] font-bold">tem observação</span>}
-                            </div>
-                          </td>
-                          <td className="p-2 whitespace-nowrap font-semibold text-slate-900">{fmtDate(r.data_entrega)}</td>
-                          <td className="p-2"><ListaItens itens={itensPorPedido[r.nr_pedido]} /></td>
-                        </tr>
-                      );
-                    })}
+                    {preview.removidos.map(r => (
+                      <tr key={r.nr_pedido} className="border-t border-slate-100 text-slate-700 align-top">
+                        <td className="p-2"><input type="checkbox" checked={marcados.has(r.nr_pedido)} onChange={() => toggleMarcado(r.nr_pedido)} /></td>
+                        <td className="p-2">
+                          <div className="font-bold text-slate-900">{r.nr_pedido}</div>
+                          <div className="text-slate-600">{r.cliente || '—'}</div>
+                          <div className="flex flex-wrap gap-1 mt-1">
+                            {r.conferido && <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold">conferido</span>}
+                            {r.observacao && <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 text-[10px] font-bold">tem observação</span>}
+                          </div>
+                        </td>
+                        <td className="p-2 whitespace-nowrap font-semibold text-slate-900">{fmtDate(r.data_entrega)}</td>
+                        <td className="p-2"><ListaItens itens={itensPorPedido[r.nr_pedido]} /></td>
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
               </div>
@@ -1015,6 +1022,10 @@ export default function PedidosNovos() {
                     : dias < 0 ? { t: `atrasado ${-dias}d`, c: 'bg-rose-50 text-rose-700 border-rose-200' }
                     : dias <= 7 ? { t: dias === 0 ? 'entrega hoje' : `entrega em ${dias}d`, c: 'bg-amber-50 text-amber-700 border-amber-200' }
                     : null;
+                  const itensMostrar = itensVisiveis(p.nr_pedido);
+                  const totalItens = (itensPorPedido[p.nr_pedido] || []).length;
+                  const pesoMostrar = itensMostrar.reduce((s, i) => s + Number(i.peso || 0), 0);
+                  const catsMostrar = filtro === 'todos' ? (catsPorPedido[p.nr_pedido] || []) : [filtro];
                   return (
                     <React.Fragment key={p.nr_pedido}>
                       <tr className={`border-t border-slate-100 text-slate-700 align-top ${p.conferido ? 'opacity-60' : ''}`}>
@@ -1031,12 +1042,16 @@ export default function PedidosNovos() {
                           {prazo && <span className={`mt-1.5 inline-block px-1.5 py-0.5 rounded-full border text-[10px] font-bold ${prazo.c}`}>{prazo.t}</span>}
                         </td>
                         <td className="p-3">
-                          <ListaItens itens={itensPorPedido[p.nr_pedido]} />
-                          <div className="mt-1.5 text-[11px] text-slate-400">{p.linhas} item(ns) · peso total {fmtNum(p.peso_total)}</div>
+                          <ListaItens itens={itensMostrar} />
+                          <div className="mt-1.5 text-[11px] text-slate-400">
+                            {filtro === 'todos'
+                              ? <>{p.linhas} item(ns) · peso total {fmtNum(p.peso_total)}</>
+                              : <>{itensMostrar.length} de {totalItens} item(ns) · peso {fmtNum(pesoMostrar)} (filtro: {CATEGORIAS[filtro].label})</>}
+                          </div>
                         </td>
                         <td className="p-3">
                           <div className="flex flex-wrap gap-1">
-                            {(catsPorPedido[p.nr_pedido] || []).map(k => (
+                            {catsMostrar.map(k => (
                               <span key={k} className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${CATEGORIAS[k].cls}`}>{CATEGORIAS[k].label}</span>
                             ))}
                           </div>
