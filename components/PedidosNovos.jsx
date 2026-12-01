@@ -282,10 +282,6 @@ export function compararPedido(g, ex) {
     patch.assinatura = g.assinatura; patch.linhas = g.linhas;
     patch.qtde_total = g.qtde_total; patch.valor_total = g.valor_total; patch.peso_total = g.peso_total;
   }
-  if (g.classificacao && g.classificacao !== ex.classificacao) {
-    changes.push({ campo: 'Classificação', de: CLASSES[ex.classificacao]?.label || '—', para: CLASSES[g.classificacao].label });
-    patch.classificacao = g.classificacao;
-  }
   if (g.observacao !== null && g.observacao !== (ex.observacao || '')) {
     changes.push({ campo: 'Observação', de: ex.observacao || '—', para: g.observacao }); patch.observacao = g.observacao;
   }
@@ -340,15 +336,12 @@ function diasPara(iso) {
   return Math.round((a - b) / 86400000);
 }
 
-const CLASSES = {
-  a_classificar: { label: 'A classificar', cls: 'bg-slate-100 text-slate-600 border-slate-200' },
-  padrao:        { label: 'Padrão',        cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
-  diferente:     { label: 'Diferente',     cls: 'bg-orange-50 text-orange-700 border-orange-200' },
-};
+// Ordem em que as categorias aparecem nos filtros e nas etiquetas do pedido
+const ORDEM_CATS = ['carga', 'comum', 'especial', 'compras', 'nao_classificado'];
 
 const COLUNAS_PLANILHA = [
   'Nr.Pedido', 'Data Entrega Pedido', 'Data Pedido', 'Razao Fantasia Cliente',
-  'Descrição', 'Qtde', 'Vr.Total', 'Peso Liq', 'Classificação', 'Observação',
+  'Descrição', 'Qtde', 'Vr.Total', 'Peso Liq', 'Categoria', 'Observação',
 ];
 
 const msgStyles = {
@@ -368,7 +361,6 @@ function EditarPedido({ p, onCancelar, onSalvo, onErro }) {
     cliente: p.cliente || '',
     data_pedido: p.data_pedido || '',
     data_entrega: p.data_entrega || '',
-    classificacao: p.classificacao || 'a_classificar',
     observacao: p.observacao || '',
   });
   const [itens, setItens] = useState(null);
@@ -414,7 +406,6 @@ function EditarPedido({ p, onCancelar, onSalvo, onErro }) {
       cliente: form.cliente.trim() || null,
       data_pedido: form.data_pedido || null,
       data_entrega: form.data_entrega || null,
-      classificacao: form.classificacao,
       observacao: form.observacao.trim() || null,
       qtde_total: round(limpos.reduce((s, i) => s + i.qtde, 0), 3),
       valor_total: round(limpos.reduce((s, i) => s + i.valor, 0), 2),
@@ -456,15 +447,7 @@ function EditarPedido({ p, onCancelar, onSalvo, onErro }) {
           <label className={labelCls}>Data de entrega</label>
           <input type="date" className={inputCls} value={form.data_entrega} onChange={e => setCampo('data_entrega', e.target.value)} />
         </div>
-        <div>
-          <label className={labelCls}>Classificação</label>
-          <select className={inputCls} value={form.classificacao} onChange={e => setCampo('classificacao', e.target.value)}>
-            <option value="a_classificar">A classificar</option>
-            <option value="padrao">Padrão</option>
-            <option value="diferente">Diferente</option>
-          </select>
-        </div>
-        <div className="sm:col-span-2 lg:col-span-3">
+        <div className="sm:col-span-2 lg:col-span-4">
           <label className={labelCls}>Observação</label>
           <input className={inputCls} value={form.observacao} onChange={e => setCampo('observacao', e.target.value)} placeholder="Opcional" />
         </div>
@@ -523,7 +506,6 @@ export default function PedidosNovos() {
   const [filtro, setFiltro] = useState('todos');
   const [busca, setBusca] = useState('');
   const [ocultarConferidos, setOcultarConferidos] = useState(false);
-  const [sel, setSel] = useState(new Set());
   const [itensPorPedido, setItensPorPedido] = useState({});
   const [editando, setEditando] = useState(null);
   const fileRef = useRef(null);
@@ -554,22 +536,32 @@ export default function PedidosNovos() {
 
   useEffect(() => { load(); }, [load]);
 
-  /* ── Contadores e lista filtrada ── */
+  /* ── Categorias (automáticas, pelos itens de cada pedido) ── */
+  const catsPorPedido = useMemo(() => {
+    const m = {};
+    pedidos.forEach(p => {
+      const set = new Set((itensPorPedido[p.nr_pedido] || []).map(categoriaDoItem));
+      m[p.nr_pedido] = ORDEM_CATS.filter(k => set.has(k));
+    });
+    return m;
+  }, [pedidos, itensPorPedido]);
+
   const contagem = useMemo(() => {
-    const c = { total: pedidos.length, a_classificar: 0, padrao: 0, diferente: 0 };
-    pedidos.forEach(p => { c[p.classificacao] = (c[p.classificacao] || 0) + 1; });
+    const c = { total: pedidos.length };
+    ORDEM_CATS.forEach(k => { c[k] = 0; });
+    pedidos.forEach(p => (catsPorPedido[p.nr_pedido] || []).forEach(k => { c[k]++; }));
     return c;
-  }, [pedidos]);
+  }, [pedidos, catsPorPedido]);
 
   const filtrados = useMemo(() => {
     const q = busca.trim().toLowerCase();
     return pedidos.filter(p => {
-      if (filtro !== 'todos' && p.classificacao !== filtro) return false;
+      if (filtro !== 'todos' && !(catsPorPedido[p.nr_pedido] || []).includes(filtro)) return false;
       if (ocultarConferidos && p.conferido) return false;
       if (q && !(`${p.nr_pedido} ${p.cliente || ''}`.toLowerCase().includes(q))) return false;
       return true;
     });
-  }, [pedidos, filtro, busca, ocultarConferidos]);
+  }, [pedidos, filtro, busca, ocultarConferidos, catsPorPedido]);
 
   /* ── Importar planilha ── */
   const handleFileImport = async (e) => {
@@ -675,7 +667,6 @@ export default function PedidosNovos() {
       if (removidos.length) await pedidosApi.deletePedidosMany(removidos.map(p => p.nr_pedido));
       setPreview(null);
       setMarcados(new Set());
-      setSel(new Set());
       await load();
       setMsg({ text: `Importação concluída: ${novos.length} pedido(s) novo(s) adicionado(s), ${alterados.length} atualizado(s) e ${removidos.length} excluído(s) (não estavam mais na planilha).`, type: 'success' });
     } catch (err) {
@@ -690,31 +681,6 @@ export default function PedidosNovos() {
   /* ── Classificação, conferido, observação, exclusão ── */
   const patchLocal = (nr, campos) => setPedidos(prev => prev.map(p => p.nr_pedido === nr ? { ...p, ...campos } : p));
 
-  const classificar = async (nr, valor) => {
-    const atual = pedidos.find(p => p.nr_pedido === nr)?.classificacao;
-    const novo = atual === valor ? 'a_classificar' : valor; // clicar de novo desfaz
-    patchLocal(nr, { classificacao: novo });
-    try { await pedidosApi.updatePedido(nr, { classificacao: novo }); }
-    catch { setMsg({ text: 'Erro ao salvar a classificação.', type: 'error' }); load(); }
-  };
-
-  const classificarSelecionados = async (valor) => {
-    const nrs = Array.from(sel);
-    if (!nrs.length) return;
-    setSaving(true);
-    try {
-      await pedidosApi.updateClassificacaoMany(nrs, valor);
-      setPedidos(prev => prev.map(p => sel.has(p.nr_pedido) ? { ...p, classificacao: valor } : p));
-      setSel(new Set());
-      setMsg({ text: `${nrs.length} pedido(s) marcado(s) como ${CLASSES[valor].label}.`, type: 'success' });
-    } catch {
-      setMsg({ text: 'Erro ao classificar os pedidos selecionados.', type: 'error' });
-      load();
-    } finally {
-      setSaving(false);
-    }
-  };
-
   const toggleConferido = async (p) => {
     patchLocal(p.nr_pedido, { conferido: !p.conferido });
     try { await pedidosApi.updatePedido(p.nr_pedido, { conferido: !p.conferido }); }
@@ -726,19 +692,10 @@ export default function PedidosNovos() {
     try {
       await pedidosApi.deletePedido(p.nr_pedido);
       setPedidos(prev => prev.filter(x => x.nr_pedido !== p.nr_pedido));
-      setSel(prev => { const n = new Set(prev); n.delete(p.nr_pedido); return n; });
       if (editando === p.nr_pedido) setEditando(null);
       setMsg({ text: `Pedido ${p.nr_pedido} excluído.`, type: 'success' });
     } catch { setMsg({ text: 'Erro ao excluir o pedido.', type: 'error' }); }
   };
-
-  const toggleSel = (nr) => setSel(prev => {
-    const n = new Set(prev);
-    n.has(nr) ? n.delete(nr) : n.add(nr);
-    return n;
-  });
-  const todosSel = filtrados.length > 0 && filtrados.every(p => sel.has(p.nr_pedido));
-  const toggleTodos = () => setSel(todosSel ? new Set() : new Set(filtrados.map(p => p.nr_pedido)));
 
   /* ── Exportar planilhas ── */
   const handleExportModelo = async () => {
@@ -750,7 +707,7 @@ export default function PedidosNovos() {
         ['Como preencher'],
         ['Uma linha por item do pedido. Pedidos com mais de um item repetem o Nr.Pedido, o cliente e as datas.'],
         ['Datas no formato dd/mm/aaaa. Valores numéricos em Qtde, Vr.Total e Peso Liq.'],
-        ['Classificação: escreva Padrão ou Diferente (deixe vazio para "A classificar").'],
+        ['Categoria: coluna só de conferência na exportação. O sistema classifica sozinho (Carga, Comum, Especial ou Compras) pelo código/nome do item.'],
         ['Pedidos que já existem no sistema não são duplicados: o sistema mostra o que mudou antes de gravar.'],
       ]);
       info['!cols'] = [{ wch: 110 }];
@@ -779,13 +736,12 @@ export default function PedidosNovos() {
       });
       const linhas = [COLUNAS_PLANILHA];
       filtrados.forEach(p => {
-        const classe = p.classificacao === 'padrao' ? 'Padrão' : p.classificacao === 'diferente' ? 'Diferente' : '';
         const itens = (porPedido.get(p.nr_pedido) || []).sort((a, b) => a.posicao - b.posicao);
         const base = [p.nr_pedido, fmtDateFull(p.data_entrega), fmtDateFull(p.data_pedido), p.cliente || ''];
         if (!itens.length) {
-          linhas.push([...base, '', '', '', '', classe, p.observacao || '']);
+          linhas.push([...base, '', '', '', '', '', p.observacao || '']);
         } else {
-          itens.forEach(i => linhas.push([...base, i.descricao || '', Number(i.qtde), Number(i.valor), Number(i.peso), classe, p.observacao || '']));
+          itens.forEach(i => linhas.push([...base, i.descricao || '', Number(i.qtde), Number(i.valor), Number(i.peso), CATEGORIAS[categoriaDoItem(i)].label, p.observacao || '']));
         }
       });
       const ws = XLSX.utils.aoa_to_sheet(linhas);
@@ -815,7 +771,7 @@ export default function PedidosNovos() {
           <div>
             <h2 className="text-lg font-bold text-slate-800">Pedidos Novos — Carrinhos</h2>
             <p className="text-xs text-slate-500 mt-0.5 max-w-xl">
-              Importe a planilha do PCP: o sistema agrupa por Nr.Pedido, mostra o que é novo ou mudou e só grava depois que você confirmar. A classificação Padrão / Diferente é sempre sua.
+              Importe a planilha do PCP: o sistema agrupa por Nr.Pedido, mostra o que é novo ou mudou e só grava depois que você confirmar. Cada item é classificado sozinho (Carga, Comum, Especial ou Compras) pelo código ou nome.
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -977,8 +933,7 @@ export default function PedidosNovos() {
                   </thead>
                   <tbody>
                     {preview.removidos.map(r => {
-                      const classificado = r.classificacao && r.classificacao !== 'a_classificar';
-                      return (
+                                      return (
                         <tr key={r.nr_pedido} className="border-t border-slate-100 text-slate-700 align-top">
                           <td className="p-2"><input type="checkbox" checked={marcados.has(r.nr_pedido)} onChange={() => toggleMarcado(r.nr_pedido)} /></td>
                           <td className="p-2">
@@ -986,7 +941,6 @@ export default function PedidosNovos() {
                             <div className="text-slate-600">{r.cliente || '—'}</div>
                             <div className="flex flex-wrap gap-1 mt-1">
                               {r.conferido && <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold">conferido</span>}
-                              {classificado && <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-bold">{CLASSES[r.classificacao]?.label}</span>}
                               {r.observacao && <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 text-[10px] font-bold">tem observação</span>}
                             </div>
                           </td>
@@ -1023,9 +977,7 @@ export default function PedidosNovos() {
         <div className="p-4 border-b border-slate-100 space-y-3">
           <div className="flex flex-wrap items-center gap-2">
             {filtroBtn('todos', 'Todos', contagem.total)}
-            {filtroBtn('a_classificar', 'A classificar', contagem.a_classificar)}
-            {filtroBtn('padrao', 'Padrão', contagem.padrao)}
-            {filtroBtn('diferente', 'Diferente', contagem.diferente)}
+            {ORDEM_CATS.map(k => filtroBtn(k, CATEGORIAS[k].label, contagem[k]))}
             <label className="flex items-center gap-1.5 text-xs text-slate-500 ml-auto cursor-pointer">
               <input type="checkbox" checked={ocultarConferidos} onChange={e => setOcultarConferidos(e.target.checked)} />
               ocultar conferidos
@@ -1034,15 +986,6 @@ export default function PedidosNovos() {
           <div className="flex flex-wrap items-center gap-2">
             <input type="text" placeholder="Buscar por nº do pedido ou cliente..." value={busca} onChange={e => setBusca(e.target.value)}
               className="flex-1 min-w-[200px] px-3 py-2 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-orange-400" />
-            {sel.size > 0 && (
-              <div className="flex items-center gap-2 text-xs font-semibold">
-                <span className="text-slate-500">{sel.size} selecionado(s):</span>
-                <button onClick={() => classificarSelecionados('padrao')} disabled={saving}
-                  className="px-3 py-2 rounded-xl bg-emerald-600 text-white hover:bg-emerald-700 transition disabled:opacity-50">🟢 Padrão</button>
-                <button onClick={() => classificarSelecionados('diferente')} disabled={saving}
-                  className="px-3 py-2 rounded-xl bg-orange-600 text-white hover:bg-orange-700 transition disabled:opacity-50">🟠 Diferente</button>
-              </div>
-            )}
           </div>
         </div>
 
@@ -1057,11 +1000,10 @@ export default function PedidosNovos() {
             <table className="w-full text-xs">
               <thead className="bg-slate-50 text-slate-400 text-left">
                 <tr>
-                  <th className="p-3 w-8"><input type="checkbox" checked={todosSel} onChange={toggleTodos} /></th>
                   <th className="p-3 font-semibold">Pedido / Cliente</th>
                   <th className="p-3 font-semibold">Datas</th>
                   <th className="p-3 font-semibold min-w-[320px]">Itens (qtde × descrição)</th>
-                  <th className="p-3 font-semibold">Classificação</th>
+                  <th className="p-3 font-semibold">Categorias</th>
                   <th className="p-3 font-semibold text-center">Conferido</th>
                   <th className="p-3"></th>
                 </tr>
@@ -1076,7 +1018,6 @@ export default function PedidosNovos() {
                   return (
                     <React.Fragment key={p.nr_pedido}>
                       <tr className={`border-t border-slate-100 text-slate-700 align-top ${p.conferido ? 'opacity-60' : ''}`}>
-                        <td className="p-3"><input type="checkbox" checked={sel.has(p.nr_pedido)} onChange={() => toggleSel(p.nr_pedido)} /></td>
                         <td className="p-3 min-w-[170px]">
                           <div className="font-bold text-sm text-slate-900">{p.nr_pedido}</div>
                           <div className="text-slate-600">{p.cliente || '—'}</div>
@@ -1093,16 +1034,11 @@ export default function PedidosNovos() {
                           <ListaItens itens={itensPorPedido[p.nr_pedido]} />
                           <div className="mt-1.5 text-[11px] text-slate-400">{p.linhas} item(ns) · peso total {fmtNum(p.peso_total)}</div>
                         </td>
-                        <td className="p-3 whitespace-nowrap">
-                          <div className="inline-flex rounded-lg border border-slate-200 overflow-hidden">
-                            <button onClick={() => classificar(p.nr_pedido, 'padrao')}
-                              className={`px-2.5 py-1.5 font-semibold transition ${p.classificacao === 'padrao' ? 'bg-emerald-600 text-white' : 'bg-white text-slate-500 hover:bg-emerald-50'}`}>
-                              Padrão
-                            </button>
-                            <button onClick={() => classificar(p.nr_pedido, 'diferente')}
-                              className={`px-2.5 py-1.5 font-semibold border-l border-slate-200 transition ${p.classificacao === 'diferente' ? 'bg-orange-600 text-white' : 'bg-white text-slate-500 hover:bg-orange-50'}`}>
-                              Diferente
-                            </button>
+                        <td className="p-3">
+                          <div className="flex flex-wrap gap-1">
+                            {(catsPorPedido[p.nr_pedido] || []).map(k => (
+                              <span key={k} className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${CATEGORIAS[k].cls}`}>{CATEGORIAS[k].label}</span>
+                            ))}
                           </div>
                         </td>
                         <td className="p-3 text-center"><input type="checkbox" checked={!!p.conferido} onChange={() => toggleConferido(p)} /></td>
@@ -1120,7 +1056,7 @@ export default function PedidosNovos() {
                         </td>
                       </tr>
                       {editando === p.nr_pedido && (
-                        <tr><td colSpan={7} className="p-0">
+                        <tr><td colSpan={6} className="p-0">
                           <EditarPedido p={p}
                             onCancelar={() => setEditando(null)}
                             onErro={(t) => setMsg({ text: t, type: 'error' })}
