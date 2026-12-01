@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { categoriaDoItem, CATEGORIAS } from './categoriasModelos';
 
 /* ─────────────────────────────────────────────
    SUPABASE CONFIG (mesmo projeto do page.js)
@@ -318,7 +319,12 @@ function ListaItens({ itens }) {
       {itens.map((i, idx) => (
         <li key={i.id ?? idx} className="flex gap-2 leading-snug">
           <span className="shrink-0 min-w-[2.75rem] text-right font-bold text-slate-900">{fmtNum(i.qtde)}×</span>
-          <span className="text-slate-700">{i.descricao}</span>
+          <span className="text-slate-700">
+            {i.descricao}{' '}
+            {(() => { const c = CATEGORIAS[categoriaDoItem(i)]; return (
+              <span className={`inline-block align-middle px-1.5 py-0.5 rounded border text-[10px] font-bold ${c.cls}`}>{c.label}</span>
+            ); })()}
+          </span>
         </li>
       ))}
     </ul>
