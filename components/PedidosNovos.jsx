@@ -569,6 +569,23 @@ export default function PedidosNovos() {
     return filtro === 'todos' ? arr : arr.filter(i => categoriaDoItem(i) === filtro);
   }, [itensPorPedido, filtro]);
 
+  // Total de carrinhos (soma das quantidades) da lista que está na tela
+  const totais = useMemo(() => {
+    const porCat = {};
+    ORDEM_CATS.forEach(k => { porCat[k] = 0; });
+    let total = 0;
+    filtrados.forEach(p => {
+      (itensPorPedido[p.nr_pedido] || []).forEach(i => {
+        const k = categoriaDoItem(i);
+        if (filtro !== 'todos' && k !== filtro) return;
+        const q = Number(i.qtde || 0);
+        total += q;
+        porCat[k] = (porCat[k] || 0) + q;
+      });
+    });
+    return { total, porCat };
+  }, [filtrados, itensPorPedido, filtro]);
+
   /* ── Importar planilha ── */
   const handleFileImport = async (e) => {
     const file = e.target.files?.[0];
@@ -1088,6 +1105,22 @@ export default function PedidosNovos() {
                 })}
               </tbody>
             </table>
+          </div>
+        )}
+
+        {/* Rodapé: total de carrinhos */}
+        {!loading && filtrados.length > 0 && (
+          <div className="border-t border-slate-200 bg-slate-50 rounded-b-2xl px-4 py-3 flex flex-wrap items-center gap-x-6 gap-y-2 text-xs">
+            <div className="font-bold text-slate-800 text-sm">
+              Total de carrinhos{filtro !== 'todos' ? ` (${CATEGORIAS[filtro].label})` : ''}:{' '}
+              <span className="text-orange-600 text-base">{fmtNum(totais.total)}</span>
+            </div>
+            {filtro === 'todos' && ORDEM_CATS.map(k => totais.porCat[k] > 0 && (
+              <span key={k} className={`px-2 py-1 rounded border text-[11px] font-bold ${CATEGORIAS[k].cls}`}>
+                {CATEGORIAS[k].label}: {fmtNum(totais.porCat[k])}
+              </span>
+            ))}
+            <span className="text-slate-400 ml-auto">em {filtrados.length} pedido(s)</span>
           </div>
         )}
       </div>
