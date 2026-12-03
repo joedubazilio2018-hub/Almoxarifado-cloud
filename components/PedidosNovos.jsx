@@ -63,6 +63,9 @@ const pedidosApi = {
   getPedidos: () => dbAll('pedidos_novos?select=*&order=data_entrega.asc.nullslast,nr_pedido.asc'),
   getItens: (nr) => db(`pedidos_novos_itens?nr_pedido=eq.${enc(nr)}&order=posicao.asc`),
   getTodosItens: () => dbAll('pedidos_novos_itens?select=*&order=id.asc'),
+  // Histórico de importações (tabela criada pelo arquivo pedidos_novos_importacoes.sql)
+  getImportacoes: () => db('pedidos_novos_importacoes?select=*&order=created_at.desc&limit=15'),
+  insertImportacao: (row) => db('pedidos_novos_importacoes', { method: 'POST', prefer: 'return=representation', body: JSON.stringify(row) }),
   insertPedidos: async (rows) => {
     for (const c of chunk(rows, 200)) {
       await db('pedidos_novos', { method: 'POST', prefer: 'return=minimal', body: JSON.stringify(c) });
@@ -307,13 +310,25 @@ function fmtMoney(n) {
 function fmtNum(n) {
   return Number(n || 0).toLocaleString('pt-BR', { maximumFractionDigits: 2 });
 }
-// Lista de itens: quantidade em destaque + descrição completa
-function ListaItens({ itens }) {
+// Busca: minúsculas e sem acento (mantém espaços e símbolos, para achar datas como 25/11)
+function normBusca(s) {
+  return String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+}
+function itemBate(i, termos) {
+  const alvo = normBusca(`${i.codigo || ''} ${i.descricao || ''}`);
+  return termos.some(t => alvo.includes(t));
+}
+const fmtDataHora = (iso) => {
+  try { return new Date(iso).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }); } catch { return ''; }
+};
+
+// Lista de itens: quantidade em destaque + descrição completa (itens que batem com a busca ficam destacados)
+function ListaItens({ itens, termos = [] }) {
   if (!itens || !itens.length) return <span className="text-slate-300">sem itens</span>;
   return (
     <ul className="space-y-1.5">
       {itens.map((i, idx) => (
-        <li key={i.id ?? idx} className="flex gap-2 leading-snug">
+        <li key={i.id ?? idx} className={`flex gap-2 leading-snug ${termos.length && itemBate(i, termos) ? 'bg-yellow-100 rounded px-1 -mx-1' : ''}`}>
           <span className="shrink-0 min-w-[2.75rem] text-right font-bold text-slate-900">{fmtNum(i.qtde)}×</span>
           <span className="text-slate-700">
             {i.descricao}{' '}
@@ -493,6 +508,157 @@ function EditarPedido({ p, onCancelar, onSalvo, onErro }) {
 }
 
 /* ─────────────────────────────────────────────
+   RESUMO DAS IMPORTAÇÕES (o que entrou em cada planilha)
+───────────────────────────────────────────── */
+function ResumoImportacao({ resumo, historico, ehMaisRecente, indisponivel, onSelecionar, onVoltar }) {
+  const [detalhes, setDetalhes] = useState(false);
+  const [verHistorico, setVerHistorico] = useState(false);
+
+  const aviso = indisponivel && (
+    <div className="px-4 py-3 rounded-xl text-xs font-semibold border bg-amber-50 text-amber-700 border-amber-200">
+      O histórico de importações ainda não está ativo no Supabase. Rode o arquivo pedidos_novos_importacoes.sql no SQL Editor.
+      A importação continua funcionando normalmente.
+    </div>
+  );
+  if (!resumo) return aviso || null;
+
+  const det = resumo.detalhes || {};
+  const novos = det.novos || [];
+  const alterados = det.alterados || [];
+  const removidos = det.removidos || [];
+  const cats = resumo.por_categoria || {};
+
+  return (
+    <div className="space-y-3">
+      {aviso}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h3 className="text-base font-bold text-slate-800">
+              📊 {ehMaisRecente ? 'Resumo da última importação' : `Resumo da importação de ${fmtDataHora(resumo.created_at)}`}
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">{fmtDataHora(resumo.created_at)} — {resumo.arquivo || 'planilha'}</p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {!ehMaisRecente && (
+              <button onClick={onVoltar} className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-orange-50 text-orange-700 border border-orange-200 hover:bg-orange-100 transition">
+                ← Voltar ao mais recente
+              </button>
+            )}
+            {historico.length > 1 && (
+              <button onClick={() => setVerHistorico(v => !v)} className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 transition">
+                🕘 Histórico ({historico.length})
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
+          <div>
+            <div className="text-3xl font-extrabold text-emerald-600 leading-none">{fmtNum(resumo.carrinhos_novos)}</div>
+            <div className="text-xs text-slate-500 mt-1">carrinhos entraram em {resumo.novos} pedido(s) novo(s)</div>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {ORDEM_CATS.map(k => Number(cats[k]) > 0 && (
+              <span key={k} className={`px-2 py-1 rounded border text-[11px] font-bold ${CATEGORIAS[k].cls}`}>{CATEGORIAS[k].label}: {fmtNum(cats[k])}</span>
+            ))}
+          </div>
+          <div className="flex flex-wrap gap-1.5 text-xs font-semibold ml-auto">
+            <span className="px-2.5 py-1 rounded-full bg-amber-50 text-amber-700 border border-amber-200">{resumo.alterados} alterado(s)</span>
+            <span className="px-2.5 py-1 rounded-full bg-rose-50 text-rose-700 border border-rose-200">
+              {resumo.removidos} saiu(ram){Number(resumo.carrinhos_removidos) > 0 ? ` · ${fmtNum(resumo.carrinhos_removidos)} carrinhos` : ''}
+            </span>
+            <span className="px-2.5 py-1 rounded-full bg-slate-100 text-slate-600 border border-slate-200">{resumo.iguais} sem mudança</span>
+          </div>
+        </div>
+
+        {(novos.length > 0 || alterados.length > 0 || removidos.length > 0) && (
+          <button onClick={() => setDetalhes(v => !v)} className="text-xs text-slate-500 hover:text-slate-800 underline">
+            {detalhes ? 'Ocultar detalhes' : 'Ver detalhes (pedidos que entraram, mudaram e saíram)'}
+          </button>
+        )}
+
+        {detalhes && (
+          <div className="space-y-4">
+            {novos.length > 0 && (
+              <div>
+                <h4 className="text-xs font-bold uppercase tracking-widest text-emerald-700 mb-2">Entraram</h4>
+                <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                  <table className="w-full text-xs">
+                    <thead className="bg-slate-50 text-slate-400 text-left">
+                      <tr>
+                        <th className="p-2 font-semibold">Pedido / Cliente</th>
+                        <th className="p-2 font-semibold">Entrega</th>
+                        <th className="p-2 font-semibold text-right">Carrinhos</th>
+                        <th className="p-2 font-semibold">Categorias</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {novos.map(n => (
+                        <tr key={n.nr} className="border-t border-slate-100 text-slate-700 align-top">
+                          <td className="p-2"><span className="font-bold text-slate-900">{n.nr}</span> <span className="text-slate-600">— {n.cliente || '—'}</span></td>
+                          <td className="p-2 whitespace-nowrap font-semibold text-slate-900">{fmtDate(n.entrega)}</td>
+                          <td className="p-2 text-right font-bold text-slate-900">{fmtNum(n.carrinhos)}</td>
+                          <td className="p-2">
+                            <div className="flex flex-wrap gap-1">
+                              {ORDEM_CATS.map(k => Number(n.cats?.[k]) > 0 && (
+                                <span key={k} className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${CATEGORIAS[k].cls}`}>{CATEGORIAS[k].label}: {fmtNum(n.cats[k])}</span>
+                              ))}
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+            {alterados.length > 0 && (
+              <div>
+                <h4 className="text-xs font-bold uppercase tracking-widest text-amber-700 mb-2">Alterados</h4>
+                <ul className="text-xs text-slate-700 space-y-1">
+                  {alterados.map(a => (
+                    <li key={a.nr}><span className="font-bold text-slate-900">{a.nr}</span> — {a.cliente || '—'} <span className="text-amber-700">({(a.mudancas || []).join(', ')})</span></li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {removidos.length > 0 && (
+              <div>
+                <h4 className="text-xs font-bold uppercase tracking-widest text-rose-700 mb-2">Saíram da planilha</h4>
+                <ul className="text-xs text-slate-700 space-y-1">
+                  {removidos.map(r => (
+                    <li key={r.nr}><span className="font-bold text-slate-900">{r.nr}</span> — {r.cliente || '—'}{Number(r.carrinhos) > 0 ? <span className="text-slate-400"> · {fmtNum(r.carrinhos)} carrinhos</span> : null}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        )}
+
+        {verHistorico && (
+          <div className="border-t border-slate-100 pt-3">
+            <h4 className="text-xs font-bold uppercase tracking-widest text-slate-500 mb-2">Importações anteriores</h4>
+            <div className="space-y-1">
+              {historico.map(h => (
+                <button key={h.id} onClick={() => onSelecionar(h)}
+                  className={`w-full flex flex-wrap items-center gap-x-4 gap-y-1 text-left text-xs px-3 py-2 rounded-lg border transition ${h.id === resumo.id ? 'bg-orange-50 border-orange-200' : 'bg-white border-slate-200 hover:bg-slate-50'}`}>
+                  <span className="font-bold text-slate-800 w-28">{fmtDataHora(h.created_at)}</span>
+                  <span className="text-slate-500 truncate max-w-[220px]">{h.arquivo || 'planilha'}</span>
+                  <span className="font-semibold text-emerald-700">+{h.novos} pedido(s) · {fmtNum(h.carrinhos_novos)} carrinhos</span>
+                  <span className="text-amber-700">{h.alterados} alterado(s)</span>
+                  <span className="text-rose-700">{h.removidos} saiu(ram)</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ─────────────────────────────────────────────
    COMPONENTE PRINCIPAL
 ───────────────────────────────────────────── */
 export default function PedidosNovos() {
@@ -508,6 +674,10 @@ export default function PedidosNovos() {
   const [ocultarConferidos, setOcultarConferidos] = useState(false);
   const [itensPorPedido, setItensPorPedido] = useState({});
   const [editando, setEditando] = useState(null);
+  const [historico, setHistorico] = useState([]);
+  const [historicoIndisponivel, setHistoricoIndisponivel] = useState(false);
+  const [resumoLocal, setResumoLocal] = useState(null);
+  const [resumoSel, setResumoSel] = useState(null);
   const fileRef = useRef(null);
 
   const load = useCallback(async (silencioso = false) => {
@@ -536,6 +706,18 @@ export default function PedidosNovos() {
 
   useEffect(() => { load(); }, [load]);
 
+  const carregarHistorico = useCallback(async () => {
+    try {
+      setHistorico(await pedidosApi.getImportacoes());
+      setHistoricoIndisponivel(false);
+    } catch (err) {
+      console.warn('Histórico de importações indisponível:', err);
+      setHistoricoIndisponivel(true);
+    }
+  }, []);
+
+  useEffect(() => { carregarHistorico(); }, [carregarHistorico]);
+
   /* ── Categorias (automáticas, pelos itens de cada pedido) ── */
   const catsPorPedido = useMemo(() => {
     const m = {};
@@ -553,15 +735,40 @@ export default function PedidosNovos() {
     return c;
   }, [pedidos, catsPorPedido]);
 
+  // Índice de busca: tudo o que existe no pedido (número, cliente, observação, datas, código, descrição, qtde, categoria)
+  const indiceBusca = useMemo(() => {
+    const m = {};
+    pedidos.forEach(p => {
+      const cab = normBusca([
+        p.nr_pedido, p.cliente, p.observacao,
+        fmtDateFull(p.data_entrega), fmtDateFull(p.data_pedido), p.data_entrega, p.data_pedido,
+      ].filter(Boolean).join(' '));
+      const itens = (itensPorPedido[p.nr_pedido] || []).map(i => {
+        const cat = categoriaDoItem(i);
+        return { cat, txt: normBusca(`${i.codigo || ''} ${i.descricao || ''} ${fmtNum(i.qtde)} ${CATEGORIAS[cat].label}`) };
+      });
+      m[p.nr_pedido] = { cab, itens };
+    });
+    return m;
+  }, [pedidos, itensPorPedido]);
+
+  // Cada palavra digitada precisa aparecer em algum lugar do pedido (ex.: "carrinho 80l carga 25/11")
+  const termos = useMemo(() => normBusca(busca).split(/\s+/).filter(Boolean), [busca]);
+
   const filtrados = useMemo(() => {
-    const q = busca.trim().toLowerCase();
     return pedidos.filter(p => {
       if (filtro !== 'todos' && !(catsPorPedido[p.nr_pedido] || []).includes(filtro)) return false;
       if (ocultarConferidos && p.conferido) return false;
-      if (q && !(`${p.nr_pedido} ${p.cliente || ''}`.toLowerCase().includes(q))) return false;
+      if (termos.length) {
+        const idx = indiceBusca[p.nr_pedido];
+        if (!idx) return false;
+        // com filtro de categoria ativo, só procura nos itens daquela categoria (os que aparecem na tela)
+        const texto = `${idx.cab} ${idx.itens.filter(i => filtro === 'todos' || i.cat === filtro).map(i => i.txt).join(' ')}`;
+        if (!termos.every(t => texto.includes(t))) return false;
+      }
       return true;
     });
-  }, [pedidos, filtro, busca, ocultarConferidos, catsPorPedido]);
+  }, [pedidos, filtro, termos, ocultarConferidos, catsPorPedido, indiceBusca]);
 
   // Itens que aparecem na tela: com filtro ativo, só os da categoria escolhida
   const itensVisiveis = useCallback((nr) => {
@@ -688,9 +895,45 @@ export default function PedidosNovos() {
         }
       }
       if (removidos.length) await pedidosApi.deletePedidosMany(removidos.map(p => p.nr_pedido));
+
+      // Resumo desta importação: fica salvo para você consultar depois
+      const somaQtde = (itens) => itens.reduce((s, i) => s + Number(i.qtde || 0), 0);
+      const catsDe = (itens) => {
+        const c = {};
+        itens.forEach(i => { const k = categoriaDoItem(i); c[k] = round((c[k] || 0) + Number(i.qtde || 0), 2); });
+        return c;
+      };
+      const resumo = {
+        arquivo: preview.arquivo,
+        novos: novos.length,
+        alterados: alterados.length,
+        removidos: removidos.length,
+        iguais: preview.iguais,
+        carrinhos_novos: round(somaQtde(novos.flatMap(g => g.itens)), 2),
+        carrinhos_removidos: round(removidos.reduce((s, p) => s + somaQtde(itensPorPedido[p.nr_pedido] || []), 0), 2),
+        por_categoria: catsDe(novos.flatMap(g => g.itens)),
+        detalhes: {
+          novos: novos.map(g => ({ nr: g.nr, cliente: g.cliente || null, entrega: g.data_entrega, carrinhos: round(somaQtde(g.itens), 2), cats: catsDe(g.itens) })),
+          alterados: alterados.map(a => ({ nr: a.g.nr, cliente: a.ex.cliente || a.g.cliente || null, mudancas: a.changes.map(c => c.campo) })),
+          removidos: removidos.map(p => ({ nr: p.nr_pedido, cliente: p.cliente || null, carrinhos: round(somaQtde(itensPorPedido[p.nr_pedido] || []), 2) })),
+        },
+      };
+      let salvo = null;
+      try {
+        const r = await pedidosApi.insertImportacao(resumo);
+        salvo = Array.isArray(r) ? r[0] : null;
+        setHistoricoIndisponivel(false);
+      } catch (e) {
+        console.warn('Resumo da importação não foi gravado no histórico:', e);
+        setHistoricoIndisponivel(true);
+      }
+      setResumoSel(null);
+      setResumoLocal({ ...resumo, id: salvo?.id ?? 'local', created_at: salvo?.created_at || new Date().toISOString() });
+
       setPreview(null);
       setMarcados(new Set());
       await load();
+      carregarHistorico();
       setMsg({ text: `Importação concluída: ${novos.length} pedido(s) novo(s) adicionado(s), ${alterados.length} atualizado(s) e ${removidos.length} excluído(s) (não estavam mais na planilha).`, type: 'success' });
     } catch (err) {
       console.error('Erro ao gravar pedidos:', err);
@@ -782,6 +1025,8 @@ export default function PedidosNovos() {
   };
 
   /* ─────────────────────────────────────────── */
+  const resumoAtual = resumoSel || resumoLocal || historico[0] || null;
+
   const filtroBtn = (id, label, n) => (
     <button key={id} onClick={() => setFiltro(id)}
       className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition ${filtro === id ? 'bg-orange-600 text-white border-orange-600' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}`}>
@@ -823,6 +1068,15 @@ export default function PedidosNovos() {
           </div>
         )}
       </div>
+
+      {/* Resumo das importações */}
+      <ResumoImportacao
+        resumo={resumoAtual}
+        historico={historico}
+        ehMaisRecente={!resumoSel}
+        indisponivel={historicoIndisponivel}
+        onSelecionar={(h) => setResumoSel(historico[0] && h.id === historico[0].id ? null : h)}
+        onVoltar={() => setResumoSel(null)} />
 
       {/* Prévia da importação */}
       {preview && (
@@ -1008,8 +1262,17 @@ export default function PedidosNovos() {
             </label>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <input type="text" placeholder="Buscar por nº do pedido ou cliente..." value={busca} onChange={e => setBusca(e.target.value)}
-              className="flex-1 min-w-[200px] px-3 py-2 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-orange-400" />
+            <div className="relative flex-1 min-w-[200px]">
+              <input type="text" placeholder="Buscar em tudo: pedido, cliente, item, código, data, observação..." value={busca} onChange={e => setBusca(e.target.value)}
+                className="w-full px-3 py-2 pr-9 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-orange-400" />
+              {busca && (
+                <button type="button" onClick={() => setBusca('')} title="Limpar busca"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 w-6 h-6 flex items-center justify-center rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition">✕</button>
+              )}
+            </div>
+            {termos.length > 0 && (
+              <span className="text-xs text-slate-500 whitespace-nowrap">{filtrados.length} de {pedidos.length} pedido(s)</span>
+            )}
           </div>
         </div>
 
@@ -1017,7 +1280,7 @@ export default function PedidosNovos() {
           <div className="p-8 text-center text-sm text-slate-400">Carregando pedidos...</div>
         ) : filtrados.length === 0 ? (
           <div className="p-8 text-center text-sm text-slate-400">
-            {pedidos.length === 0 ? 'Nenhum pedido ainda. Importe a planilha do PCP para começar.' : 'Nenhum pedido neste filtro.'}
+            {pedidos.length === 0 ? 'Nenhum pedido ainda. Importe a planilha do PCP para começar.' : (termos.length ? 'Nada encontrado para essa busca.' : 'Nenhum pedido neste filtro.')}
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -1059,7 +1322,7 @@ export default function PedidosNovos() {
                           {prazo && <span className={`mt-1.5 inline-block px-1.5 py-0.5 rounded-full border text-[10px] font-bold ${prazo.c}`}>{prazo.t}</span>}
                         </td>
                         <td className="p-3">
-                          <ListaItens itens={itensMostrar} />
+                          <ListaItens itens={itensMostrar} termos={termos} />
                           <div className="mt-1.5 text-[11px] text-slate-400">
                             {filtro === 'todos'
                               ? <>{p.linhas} item(ns) · peso total {fmtNum(p.peso_total)}</>
